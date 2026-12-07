@@ -298,15 +298,19 @@ describe("structured durable facts", () => {
     const query = "Zevin school Redwood Academy";
     const noThoughts: Array<{ _id: string }> = [];
 
-    // What recall_context fetches, then blends.
+    // What recall_context fetches, then blends. With core relevance-gated
+    // (`coreLimitFor === 0`), listCore is skipped and only relevant hits enter.
+    const coreLimit = coreLimitFor(limit);
     const [mcpCore, mcpRelevant] = await Promise.all([
-      owner.query(api.models.facts.mcpQueries.listCore, {
-        limit: coreLimitFor(limit),
-      }),
+      coreLimit === 0
+        ? Promise.resolve([])
+        : owner.query(api.models.facts.mcpQueries.listCore, {
+            limit: coreLimit,
+          }),
       owner.action(api.models.facts.mcpActions.search, { query, limit }),
     ]);
     // The exact tier is covered in entityLookup.test.ts; it is empty here so
-    // the core/relevance dedup is the only thing under test.
+    // the relevance blend parity between MCP and eval is what is under test.
     const mcpWindow = blendRecallContext({
       exactFacts: [],
       coreFacts: mcpCore,
@@ -315,14 +319,14 @@ describe("structured durable facts", () => {
       limit,
       factId: (fact) => fact.id as string,
     });
-    expect(mcpWindow.coreFacts.map((fact) => fact.id)).toEqual([newer.factId]);
+    expect(mcpWindow.coreFacts).toEqual([]);
     expect(mcpWindow.relevanceFacts.map((fact) => fact.id)).toEqual([
       older.factId,
     ]);
 
-    // What the harness fetches, then blends. A wider core fetch than the
-    // blend will select must not hide the older fact from the relevance
-    // slot: dedup belongs to the blend, against the core it selected.
+    // What the harness fetches, then blends. Even if core rows were fetched,
+    // the blend does not reserve an unconditional core slot and serves the
+    // exact same window as MCP.
     const rows = await t.action(internal.models.facts.actions.recall, {
       userId,
       query,

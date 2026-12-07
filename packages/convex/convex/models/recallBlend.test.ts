@@ -25,30 +25,19 @@ const size = (result: ReturnType<typeof blend>) =>
   result.relevanceThoughts.length;
 
 describe("core slots", () => {
-  test("core takes at most one slot at any limit the tool accepts", () => {
-    // recall_context caps limit at eight; the eval harness scores at ten.
-    for (const limit of [3, 4, 5, 8, 10]) {
-      expect(coreLimitFor(limit)).toBe(1);
+  test("core takes zero unconditional slots at every limit", () => {
+    // Both core facts and core memories are relevance-gated in recall_context;
+    // standing identity is served via list_core_memories / session-start hook.
+    for (const limit of [1, 2, 3, 4, 5, 8, 10]) {
+      expect(coreLimitFor(limit)).toBe(0);
     }
-    expect(blend(8, [0, 5, 0, 0]).coreFacts.map((f) => f.id)).toEqual(["cf0"]);
-  });
-
-  test("core takes nothing from a window of one or two", () => {
-    expect(coreLimitFor(1)).toBe(0);
-    expect(coreLimitFor(2)).toBe(0);
-    expect(coreLimitFor(3)).toBe(1);
-    expect(blend(2, [0, 3, 0, 3]).coreFacts).toHaveLength(0);
-  });
-
-  test("caps core facts at the core limit however many the account holds", () => {
-    const result = blend(5, [0, 5, 0, 0]);
-    expect(result.coreFacts.map((f) => f.id)).toEqual(["cf0"]);
+    expect(blend(8, [0, 5, 0, 0]).coreFacts).toEqual([]);
+    expect(blend(5, [0, 5, 0, 5]).coreFacts).toEqual([]);
   });
 
   test("a core narrative memory only appears when it matched the question", () => {
-    // There is no core-thought tier: the only way a thought enters the window
-    // is through the relevance ranking, where it competes like any other.
     const result = blend(5, [0, 1, 0, 3]);
+    expect(result.coreFacts).toEqual([]);
     expect(result.relevanceThoughts.map((t) => t._id)).toEqual([
       "rt0",
       "rt1",
@@ -64,21 +53,19 @@ describe("core slots", () => {
 });
 
 describe("exact slots", () => {
-  test("exact takes at most half of the slots left after core", () => {
+  test("exact takes at most half of the window", () => {
+    expect(exactLimitFor(1)).toBe(0);
+    expect(exactLimitFor(2)).toBe(1);
     expect(exactLimitFor(3)).toBe(1);
     expect(exactLimitFor(5)).toBe(2);
-    expect(exactLimitFor(8)).toBe(3);
-    expect(exactLimitFor(10)).toBe(Math.floor((10 - coreLimitFor(10)) / 2));
-    for (const limit of [3, 5, 8, 10]) {
-      expect(exactLimitFor(limit) * 2).toBeLessThanOrEqual(
-        limit - coreLimitFor(limit),
-      );
+    expect(exactLimitFor(8)).toBe(4);
+    expect(exactLimitFor(10)).toBe(5);
+    for (const limit of [1, 2, 3, 5, 8, 10]) {
+      expect(exactLimitFor(limit) * 2).toBeLessThanOrEqual(limit);
     }
   });
 
   test("a window of one has no exact slot; a window of two splits", () => {
-    expect(exactLimitFor(1)).toBe(0);
-    expect(exactLimitFor(2)).toBe(1);
     expect(blend(1, [3, 0, 0, 3]).exactFacts).toHaveLength(0);
     const two = blend(2, [3, 0, 0, 3]);
     expect(two.exactFacts).toHaveLength(1);
@@ -87,9 +74,9 @@ describe("exact slots", () => {
 
   test.each([
     // limit, exact, core, relevance
-    [3, 1, 1, 1],
-    [5, 2, 1, 2],
-    [8, 3, 1, 4],
+    [3, 1, 0, 2],
+    [5, 2, 0, 3],
+    [8, 4, 0, 4],
   ])(
     "at limit %i exact gets %i, core %i, relevance %i when every tier is full",
     (limit, exact, core, relevance) => {
@@ -102,47 +89,30 @@ describe("exact slots", () => {
     },
   );
 
-  test("at limit 10 relevance keeps at least half the non-core slots", () => {
+  test("at limit 10 relevance keeps at least half the window", () => {
     const result = blend(10, [9, 9, 9, 9]);
-    expect(result.coreFacts).toHaveLength(coreLimitFor(10));
-    const nonCore = 10 - coreLimitFor(10);
-    expect(result.exactFacts).toHaveLength(Math.floor(nonCore / 2));
+    expect(result.coreFacts).toHaveLength(0);
+    expect(result.exactFacts).toHaveLength(5);
     expect(
       result.relevanceFacts.length + result.relevanceThoughts.length,
-    ).toBeGreaterThanOrEqual(Math.ceil(nonCore / 2));
+    ).toBeGreaterThanOrEqual(5);
   });
 
   test("leaves its slots to relevance when the query names nothing", () => {
-    // With no exact hits the blend is exactly the pre-exact policy.
     const result = blend(5, [0, 1, 5, 5]);
     expect(result.exactFacts).toHaveLength(0);
-    expect(result.coreFacts).toHaveLength(1);
+    expect(result.coreFacts).toHaveLength(0);
     expect(result.relevanceFacts.map((f) => f.id)).toEqual(["rf0"]);
-    expect(result.relevanceThoughts).toHaveLength(3);
+    expect(result.relevanceThoughts).toHaveLength(4);
   });
 
   test("leaves unused exact slots to relevance", () => {
     const result = blend(5, [1, 1, 5, 5]);
     expect(result.exactFacts).toHaveLength(1);
-    expect(result.coreFacts).toHaveLength(1);
+    expect(result.coreFacts).toHaveLength(0);
     expect(result.relevanceFacts.length + result.relevanceThoughts.length).toBe(
-      3,
+      4,
     );
-  });
-
-  test("serves a core fact the query named once, as exact", () => {
-    const shared = fact("shared");
-    const result = blendRecallContext({
-      exactFacts: [shared],
-      coreFacts: [shared, fact("other-core")],
-      relevantFacts: [shared, fact("other-relevant")],
-      relevantThoughts: [] as Array<{ _id: string }>,
-      limit: 5,
-      factId: (f) => f.id,
-    });
-    expect(result.exactFacts.map((f) => f.id)).toEqual(["shared"]);
-    expect(result.coreFacts.map((f) => f.id)).toEqual(["other-core"]);
-    expect(result.relevanceFacts.map((f) => f.id)).toEqual(["other-relevant"]);
   });
 
   test("never repeats an exact fact in the relevance slots", () => {
@@ -155,22 +125,23 @@ describe("exact slots", () => {
       limit: 5,
       factId: (f) => f.id,
     });
+    expect(result.exactFacts.map((f) => f.id)).toEqual(["named"]);
     expect(result.relevanceFacts.map((f) => f.id)).toEqual(["ranked"]);
   });
 });
 
 describe("relevance slots", () => {
   test("facts fill at most a third when thoughts also matched", () => {
-    // Default limit: one core, four relevance, of which one may be a fact.
+    // Default limit: zero core, five relevance, of which at most one is a fact.
     const result = blend(5, [0, 1, 5, 5]);
-    expect(result.coreFacts).toHaveLength(1);
+    expect(result.coreFacts).toHaveLength(0);
     expect(result.relevanceFacts.map((f) => f.id)).toEqual(["rf0"]);
-    expect(result.relevanceThoughts).toHaveLength(3);
+    expect(result.relevanceThoughts).toHaveLength(4);
   });
 
   test("gives facts no guaranteed slot in a window too small to share", () => {
-    // Limit 3: one core, two relevance — both go to thoughts.
-    const result = blend(3, [0, 1, 3, 3]);
+    // Limit 2: two relevance slots — both go to thoughts when thoughts matched.
+    const result = blend(2, [0, 1, 3, 3]);
     expect(result.relevanceFacts).toHaveLength(0);
     expect(result.relevanceThoughts).toHaveLength(2);
   });
@@ -185,19 +156,6 @@ describe("relevance slots", () => {
     const result = blend(5, [0, 0, 9, 2]);
     expect(result.relevanceThoughts).toHaveLength(2);
     expect(result.relevanceFacts).toHaveLength(3);
-  });
-
-  test("never repeats a core fact in the relevance slots", () => {
-    const shared = fact("shared");
-    const result = blendRecallContext({
-      exactFacts: [],
-      coreFacts: [shared],
-      relevantFacts: [shared, fact("other")],
-      relevantThoughts: [] as Array<{ _id: string }>,
-      limit: 5,
-      factId: (f) => f.id,
-    });
-    expect(result.relevanceFacts.map((f) => f.id)).toEqual(["other"]);
   });
 
   test("never exceeds the requested limit", () => {

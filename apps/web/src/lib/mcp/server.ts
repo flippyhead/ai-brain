@@ -689,7 +689,7 @@ export function createMcpServer(convexAuthToken: string) {
 
   const recallContextTool = server.tool(
     MCP_TOOL_NAMES.recallContext,
-    "Use this at the start of a relevant turn to recall precise facts and narrative context before answering. Pass the user's complete current message verbatim; do not paraphrase or normalize exact names, identifiers, project names, or version strings. Returns a bounded blend, each entry labelled by source: exact (current facts about a person or thing the message names by its stored name or alias), then at most one core fact at the default limit, then relevance (the most relevant current facts and memories); a core memory appears only when it is relevant. The memories fit within maxContextChars: exact and core keep their full text, long relevance memories are trimmed at a sentence boundary before short ones are dropped, a trimmed memory carries truncated: true, and a note reports any loss. Also reports what the brain does not know: a short gaps block follows the memories when the window is stale, holds conflicting facts, or lacks an attribute the question asked for; surface those gaps when answering. Set includeHistorical only for an explicitly historical question. Cite sources as fact:<id> or thought:<id>.",
+    "Use this at the start of a relevant turn to recall precise facts and narrative context before answering. Pass the user's complete current message verbatim; do not paraphrase or normalize exact names, identifiers, project names, or version strings. Returns a bounded blend, each entry labelled by source: exact (current facts about a person or thing the message names by its stored name or alias), then relevance (the most relevant current facts and memories above the relevance floor); both core facts and core memories appear only when relevant or exact-matched (call list_core_memories for standing identity context). The memories fit within maxContextChars: exact keeps its full text, long relevance memories are trimmed at a sentence boundary before short ones are dropped, a trimmed memory carries truncated: true, and a note reports any loss. Also reports what the brain does not know: a short gaps block follows the memories when the window is empty, stale, holds conflicting facts, or lacks an attribute the question asked for; surface those gaps when answering. Set includeHistorical only for an explicitly historical question. Cite sources as fact:<id> or thought:<id>.",
     {
       query: z
         .string()
@@ -780,14 +780,20 @@ export function createMcpServer(convexAuthToken: string) {
         relevantFacts.length === 0 &&
         index.length === 0
       ) {
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: "Run /brain-init to add initial context, then try recall_context again.",
-            },
-          ],
-        };
+        const hasMemories = await convex.query(
+          api.models.thoughts.mcpQueries.hasAnyMemory,
+          {},
+        );
+        if (hasMemories !== true) {
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: "Run /brain-init to add initial context, then try recall_context again.",
+              },
+            ],
+          };
+        }
       }
 
       const {

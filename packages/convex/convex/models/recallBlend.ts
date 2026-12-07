@@ -36,25 +36,45 @@ export type RecallBlend<Fact, Thought, Exact extends Fact = Fact> = {
 };
 
 /**
- * Core slots available at a given result limit: at most one.
+ * Shared hybrid-retrieval ranking constants.
  *
- * Core is context the question did not ask for. It used to take three of
- * five, which sent the same core set on every call and left two slots for
- * the answer (docs/comparisons/gbrain-bakeoff.md, run 1). One slot carries
- * the identity-grade fact a client should always see, and `recall_context`
- * caps `limit` at eight, so no window it can ask for is wide enough to
- * justify a second.
+ * Facts and thoughts fuse vector and keyword ranks with the same `HYBRID_RRF_K`
+ * so their scores remain comparable. A smaller K (15 instead of the textbook
+ * 60) keeps rank-1 pure semantic paraphrases ahead of lukewarm tail matches
+ * that happen to overlap a common keyword in the text index, while strong
+ * dual-list matches still win.
  *
- * Below three results core takes nothing. A caller asking for one or two
- * memories wants the answer, and a window that small cannot spare a slot for
- * something the question did not ask for.
- *
- * Core slots are filled from core facts only. A narrative memory flagged
- * `isCore` competes on relevance like any other memory; it no longer rides
- * along on every question.
+ * Cosine similarity floors prevent low-similarity vector tail hits from
+ * entering RRF at all — especially important on small stores where `top-K`
+ * vector search otherwise returns every stored fact regardless of relevance.
  */
-export function coreLimitFor(limit: number): number {
-  return limit < 3 ? 0 : 1;
+export const HYBRID_RRF_K = 15;
+/**
+ * Weight for the keyword leg in score-aware hybrid fusion.
+ *
+ * The vector leg contributes `cosineScore / (K + rank)`, while Convex text
+ * search exposes rank without a normalized BM25 score and contributes
+ * `HYBRID_TEXT_RRF_WEIGHT / (K + rank)`. Weighting vector hits by cosine
+ * similarity stops lukewarm tail hits (~0.32) that overlap one common word
+ * from outscoring a strong pure semantic paraphrase (0.60–1.0), while true
+ * hybrid matches still win and exact-token keyword hits still surface.
+ */
+export const HYBRID_TEXT_RRF_WEIGHT = 0.35;
+export const THOUGHT_VECTOR_MIN_SCORE = 0.3;
+export const FACT_VECTOR_MIN_SCORE = 0.4;
+
+/**
+ * Core slots available unconditionally at a given result limit: zero.
+ *
+ * Both core memories and core facts are relevance-gated in `recall_context`:
+ * standing core identity is delivered via `list_core_memories` and the
+ * session-start hook rather than spending a slot on every recall call
+ * regardless of subject (docs/comparisons/gbrain-bakeoff.md, run 2). A core
+ * fact still surfaces whenever the query names its entity (`exact`) or matches
+ * it semantically/lexically (`relevance`).
+ */
+export function coreLimitFor(_limit: number): number {
+  return 0;
 }
 
 /**
@@ -64,15 +84,9 @@ export function coreLimitFor(limit: number): number {
  * A named entity is the strongest signal a query carries about what it
  * wants, so its facts go ahead of everything ranked. But a query can name an
  * entity and still be about something only the ranking can find, so exact
- * shares the non-core budget with relevance rather than owning it: at most
- * half of the slots left after core, rounded down, so relevance always keeps
- * at least the other half. `exactLimitFor(5) === 2` — one core, up to two
- * exact, at least two relevance — and `exactLimitFor(8) === 3`.
- *
- * Exact does not reduce core; core is the one slot the question did not ask
- * for, and this tier is the part it asked for most precisely. At limit one
- * there is no exact slot: the entity's fact still reaches the window through
- * keyword relevance, which indexes the name.
+ * shares the budget with relevance rather than owning it: at most half of
+ * the slots left after core, rounded down, so relevance always keeps at
+ * least the other half (`exactLimitFor(5) === 2`, `exactLimitFor(8) === 4`).
  */
 export function exactLimitFor(limit: number): number {
   return Math.floor(Math.max(0, limit - coreLimitFor(limit)) / 2);
