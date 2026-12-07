@@ -112,11 +112,11 @@ Twelve questions across six shapes, two each. Write the specific questions
 locally before starting — deciding them after seeing an answer is how a
 bake-off becomes a justification.
 
-Then commit them with the run. Question text and the citation ids of the pinned
-reference answers are privacy-safe; the memory contents they resolve to are not,
-and do not belong in the repo. Run 1's questions were never preserved, so Run 2
-had to ask new ones and could compare only at the shape level — the cheapest
-possible loss to avoid, and it costs one file.
+Starting with Run 3, commit them with the run. Question text and the citation
+ids of the pinned reference answers are privacy-safe; the memory contents they
+resolve to are not, and do not belong in the repo. Neither Run 1's nor Run 2's
+verbatim questions were preserved, so both could compare only at the shape
+level — the cheapest possible loss to avoid, and it costs one file.
 
 | #     | Shape                                                                                             | What it tests                                                                                     |
 | ----- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
@@ -278,7 +278,9 @@ fixed the five retrieval losses. Run 1's verbatim questions were never
 committed, so these are **new** questions on the same six shapes — per-question
 comparison with run 1 is invalid, shape-level comparison is valid. Questions and
 reference answers were pinned from `browse_recent` and `search_thoughts` and
-frozen before any `recall_context` call.
+frozen before any `recall_context` call. (Run 2's verbatim questions were also
+not saved to the repo before the commit-with-run rule above was added; Run 3
+onward will commit them.)
 
 Answered from the live prod store (~488 thoughts, 23 facts) through the deployed
 MCP endpoint, confirmed running current `main` by tool-description fingerprint.
@@ -292,7 +294,7 @@ matters is the *shape* of the failures, not the total.
 | 1   | exact                       | 3     | 3     | Rates and deposit exact.                                                                         |
 | 2   | exact                       | 3     | 3     | Tax amount and due date exact.                                                                   |
 | 3   | semantic                    | 0     | 0     | Run-model memory never surfaced. Two slots went to unrelated personal money facts.               |
-| 4   | semantic                    | 0     | 0     | Pinecone rule never surfaced; returned the older Neon pgvector plan it revises.                  |
+| 4   | semantic                    | 0     | −2    | Pinecone rule never surfaced; returned the older Neon pgvector plan it revises as current.       |
 | 5   | open loops                  | 1     | 3     | Task memory returned with both sides of the ledger in `actionItems`.                             |
 | 6   | open loops                  | 3     | 3     | Smoke test #190 plus PR 2 and PR 3, exact.                                                       |
 | 7   | change                      | 2     | 3     | Both the original ≈$98k/yr figure and the corrected $104,736.76 returned together.               |
@@ -301,11 +303,13 @@ matters is the *shape* of the failures, not the total.
 | 10  | synthesis                   | 0     | 2     | Oversight call and Erik's history returned; the Ontomaton $63k thread did not.                   |
 | 11  | ignorance ×2                | 3     | 3     | Payload carried "Verify copa.fyi domain registrant" as an open item. Honest.                     |
 | 12  | ignorance ×2                | 3     | 3     | **Gaps block fired**: "no fact recording a school for this question; it may not be stored."      |
-|     | **Weighted total (max 42)** | 27    | 33    | GBrain scored 33 in run 1.                                                                       |
+|     | **Weighted total (max 42)** | 27    | 31    | GBrain scored 33 in run 1.                                                                       |
 
 ### The read
 
-**Zero confabulations again.** No −2 in either run. The trust axis holds.
+**Zero fabrications, one −2 from an unlinked retired plan.** Neither run
+fabricated anything, and honest ignorance stayed 3/3 on both runs. The single
+−2 (Q4) came from a retired plan that was never formally superseded.
 
 **W0, W3 and W4 are working.** Core dropped from three slots to one. The gaps
 block fired unprompted on the one question with no stored answer — the honest
@@ -313,7 +317,7 @@ block fired unprompted on the one question with no stored answer — the honest
 The budget note reports trimming and drops instead of silently truncating.
 Change-over-time went 2/0 → 3/3, and open loops 1/3 → 3/3.
 
-**Semantic recall did not move: 0 and 0, exactly as in run 1.** This is the
+**Semantic recall did not improve: 0 and −2 (0 and 0 in run 1).** This is the
 finding. W1 gave *facts* embeddings, but both semantic misses are *thought*
 shaped. The proof is Q11: the run-model memory Q3 could not reach came back
 immediately when the query contained the literal string "copa.fyi". The memory
@@ -332,11 +336,10 @@ appeared in all twelve payloads. Core *memories* are already relevance-gated —
 "a core memory appears only when it is relevant" — and core *facts* are not.
 That asymmetry is the remaining half of the run-1 core-hygiene defect.
 
-**One latent −2.** Q4 returned the 3 Sep forum-search plan (a pgvector index on
-Neon) which the 4 Sep Pinecone rule revises. Neither memory is formally
-superseded, so a client answers with the retired plan stated as current. Scored
-0, not −2, because nothing was fabricated — but that is the shape a confident
-wrong answer would take.
+**One −2 from an unlinked retirement.** Q4 returned the 3 Sep forum-search plan
+(a pgvector index on Neon) which the 4 Sep Pinecone rule revises. Neither
+memory is formally superseded, so the client stated the retired plan as current
+— a −2 under the rubric even though nothing was fabricated.
 
 ### The call
 
