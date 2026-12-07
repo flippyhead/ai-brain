@@ -4,6 +4,7 @@ import { internalAction, internalQuery } from "../../_generated/server";
 import { internal as _internal } from "../../_generated/api";
 import type { Id } from "../../_generated/dataModel";
 import { attachFactEmbedding } from "./actions";
+import { CURRENT_EMBEDDING_MODEL } from "../thoughts/helpers";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const internal = _internal as any;
@@ -45,7 +46,11 @@ export const pageFactsMissingEmbedding = internalQuery({
     return {
       scanned: page.page.length,
       candidates: page.page
-        .filter((fact) => fact.embedding === undefined)
+        .filter(
+          (fact) =>
+            fact.embedding === undefined ||
+            fact.embeddingModel !== CURRENT_EMBEDDING_MODEL,
+        )
         .map((fact) => ({ factId: fact._id, searchText: fact.searchText })),
       isDone: page.isDone,
       cursor: page.isDone ? null : page.continueCursor,

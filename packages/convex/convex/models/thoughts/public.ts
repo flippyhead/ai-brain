@@ -57,7 +57,9 @@ export const listRecent = query({
       );
     }
 
-    return results.map(({ embedding: _, ...rest }) => rest);
+    return results.map(
+      ({ embedding: _, embeddingModel: __, ...rest }) => rest,
+    );
   },
 });
 
@@ -80,7 +82,9 @@ export const listCore = query({
     const userId = await requireWebUserId(ctx);
 
     const results = await _listCoreByUser(ctx, userId, args.limit);
-    return results.map(({ embedding: _, ...rest }) => rest);
+    return results.map(
+      ({ embedding: _, embeddingModel: __, ...rest }) => rest,
+    );
   },
 });
 

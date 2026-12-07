@@ -24,6 +24,7 @@ export const getById = internalQuery({
       _creationTime: v.number(),
       content: v.string(),
       embedding: v.array(v.float64()),
+      embeddingModel: v.optional(v.string()),
       metadata: thoughtMetadata,
       userId: v.id("users"),
       updatedAt: v.optional(v.number()),
@@ -48,6 +49,7 @@ export const listByUser = internalQuery({
       _creationTime: v.number(),
       content: v.string(),
       embedding: v.array(v.float64()),
+      embeddingModel: v.optional(v.string()),
       metadata: thoughtMetadata,
       userId: v.id("users"),
       updatedAt: v.optional(v.number()),
@@ -75,6 +77,7 @@ export const listCoreByUser = internalQuery({
       _creationTime: v.number(),
       content: v.string(),
       embedding: v.array(v.float64()),
+      embeddingModel: v.optional(v.string()),
       metadata: thoughtMetadata,
       userId: v.id("users"),
       updatedAt: v.optional(v.number()),
@@ -90,6 +93,7 @@ export const insertOne = internalMutation({
   args: {
     content: v.string(),
     embedding: v.array(v.float64()),
+    embeddingModel: v.optional(v.string()),
     metadata: thoughtMetadata,
     userId: v.id("users"),
     validFrom: v.optional(v.number()),
@@ -111,6 +115,7 @@ export const transitionMemory = internalMutation({
   args: {
     content: v.string(),
     embedding: v.array(v.float64()),
+    embeddingModel: v.optional(v.string()),
     metadata: thoughtMetadata,
     userId: v.id("users"),
     previousIds: v.array(v.id("thoughts")),
@@ -133,6 +138,7 @@ export const transitionMemory = internalMutation({
       {
         content: args.content,
         embedding: args.embedding,
+        embeddingModel: args.embeddingModel,
         metadata: args.metadata,
         userId: args.userId,
         validFrom: args.validFrom,
@@ -149,6 +155,30 @@ export const transitionMemory = internalMutation({
       args.reason,
       args.transitionedAt,
     );
+  },
+});
+
+/**
+ * Replaces a thought's embedding only while its `content` still matches the
+ * text that was embedded, preventing a backfill from overwriting a concurrent
+ * edit with a stale vector.
+ */
+export const setEmbedding = internalMutation({
+  args: {
+    thoughtId: v.id("thoughts"),
+    content: v.string(),
+    embedding: v.array(v.float64()),
+    embeddingModel: v.string(),
+  },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    const thought = await ctx.db.get(args.thoughtId);
+    if (thought === null || thought.content !== args.content) return false;
+    await ctx.db.patch(args.thoughtId, {
+      embedding: args.embedding,
+      embeddingModel: args.embeddingModel,
+    });
+    return true;
   },
 });
 
@@ -198,7 +228,10 @@ export const searchByText = internalQuery({
       )
       .take(limit);
 
-    return results.map(({ embedding: _embedding, ...rest }) => rest);
+    return results.map(
+      ({ embedding: _embedding, embeddingModel: _embeddingModel, ...rest }) =>
+        rest,
+    );
   },
 });
 
@@ -219,7 +252,10 @@ export const getByIds = internalQuery({
     const docs = await Promise.all(args.ids.map((id) => ctx.db.get(id)));
     return docs
       .filter((d): d is NonNullable<typeof d> => d !== null)
-      .map(({ embedding: _embedding, ...rest }) => rest);
+      .map(
+        ({ embedding: _embedding, embeddingModel: _embeddingModel, ...rest }) =>
+          rest,
+      );
   },
 });
 
@@ -309,6 +345,9 @@ export const listAroundTime = internalQuery({
         : [];
 
     const combined = [...earlier.reverse(), ...later];
-    return combined.map(({ embedding: _embedding, ...rest }) => rest);
+    return combined.map(
+      ({ embedding: _embedding, embeddingModel: _embeddingModel, ...rest }) =>
+        rest,
+    );
   },
 });

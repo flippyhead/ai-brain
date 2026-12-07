@@ -15,6 +15,7 @@ import {
   HYBRID_RRF_K,
   HYBRID_TEXT_RRF_WEIGHT,
 } from "../recallBlend";
+import { CURRENT_EMBEDDING_MODEL } from "../thoughts/helpers";
 
 // Matches the pattern in thoughts/actions.ts: the generated API type collapses
 // under action-to-action recursion. Runtime behavior is unchanged.
@@ -73,7 +74,12 @@ export async function attachFactEmbedding(
   }
   const applied: boolean = await ctx.runMutation(
     internal.models.facts.private.setEmbedding,
-    { factId, searchText, embedding },
+    {
+      factId,
+      searchText,
+      embedding,
+      embeddingModel: CURRENT_EMBEDDING_MODEL,
+    },
   );
   return applied ? "embedded" : "stale";
 }

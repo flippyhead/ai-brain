@@ -13,6 +13,10 @@ import {
   coreLimitFor,
   exactLimitFor,
 } from "../recallBlend";
+import {
+  buildThoughtEmbeddingText,
+  CURRENT_EMBEDDING_MODEL,
+} from "./helpers";
 
 // Matches the pattern in mcpActions.ts: the generated API type collapses under
 // action-to-action recursion.
@@ -105,14 +109,16 @@ export const runBaseline = internalAction({
         userIdByLabel.set(account.label, userId);
 
         for (const memory of account.memories) {
+          const metadata = seedMetadata(memory);
           const embedding: number[] = await ctx.runAction(
             internal.models.thoughts.helpers.generateEmbedding,
-            { text: memory.content },
+            { text: buildThoughtEmbeddingText(memory.content, metadata) },
           );
           const shared = {
             content: memory.content,
             embedding,
-            metadata: seedMetadata(memory),
+            embeddingModel: CURRENT_EMBEDDING_MODEL,
+            metadata,
             userId,
             validFrom: parseValidity(memory.validFrom),
             validTo: parseValidity(memory.validTo),
