@@ -4,12 +4,15 @@ import type { Id } from "../../_generated/dataModel";
 import { v, type Infer } from "convex/values";
 import { SIMILARITY_THRESHOLD, MAX_CANDIDATES } from "./classify";
 import {
-  canReuseEmbedding,
   fallbackThoughtMetadata,
   normalizeCaptureContent,
   preflightNarrativeAdmission,
   type ThoughtAnalysis,
 } from "./memoryAnalysis";
+import {
+  buildThoughtEmbeddingText,
+  CURRENT_EMBEDDING_MODEL,
+} from "./helpers";
 import {
   assertValidMemoryValidity,
   isCurrentMemory,
@@ -265,23 +268,24 @@ export const captureThought = internalAction({
       const replacementContent = classification.replacementContent;
       if (replacementContent) {
         try {
-          const replacementEmbedding = canReuseEmbedding(
-            content,
-            replacementContent,
-          )
-            ? embedding
-            : await ctx.runAction(
-                internal.models.thoughts.helpers.generateEmbedding,
-                { text: replacementContent },
-              );
           const replacementMetadata =
             analysis?.metadata ?? fallbackThoughtMetadata(replacementContent);
+          const replacementEmbedding: number[] = await ctx.runAction(
+            internal.models.thoughts.helpers.generateEmbedding,
+            {
+              text: buildThoughtEmbeddingText(
+                replacementContent,
+                replacementMetadata,
+              ),
+            },
+          );
 
           const thoughtId: Id<"thoughts"> = await ctx.runMutation(
             internal.models.thoughts.private.transitionMemory,
             {
               content: replacementContent,
               embedding: replacementEmbedding,
+              embeddingModel: CURRENT_EMBEDDING_MODEL,
               metadata: replacementMetadata,
               userId: args.userId,
               previousIds: classification.relatedThoughtIds as Array<
@@ -339,11 +343,16 @@ export const captureThought = internalAction({
       classification?.action === "ADD" && analysis
         ? analysis.metadata
         : fallbackThoughtMetadata(content);
+    const contextualEmbedding: number[] = await ctx.runAction(
+      internal.models.thoughts.helpers.generateEmbedding,
+      { text: buildThoughtEmbeddingText(content, metadata) },
+    );
     const thoughtId: Id<"thoughts"> = await ctx.runMutation(
       internal.models.thoughts.private.insertOne,
       {
         content,
-        embedding,
+        embedding: contextualEmbedding,
+        embeddingModel: CURRENT_EMBEDDING_MODEL,
         metadata,
         userId: args.userId,
         validFrom: args.validFrom,

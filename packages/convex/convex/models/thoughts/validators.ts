@@ -57,6 +57,7 @@ export const thoughtLifecycleFields = {
 export const thoughtFields = {
   content: v.string(),
   embedding: v.array(v.float64()),
+  embeddingModel: v.optional(v.string()),
   metadata: thoughtMetadata,
   userId: v.id("users"),
   updatedAt: v.optional(v.number()),

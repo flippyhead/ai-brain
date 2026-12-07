@@ -5,6 +5,7 @@ import { api, internal } from "../../_generated/api";
 import type { Id } from "../../_generated/dataModel";
 import schema from "../../schema";
 import { modules } from "../../test.setup";
+import { CURRENT_EMBEDDING_MODEL } from "../thoughts/helpers";
 
 const issuer = "https://brain.example.test";
 const DIMENSIONS = 1536;
@@ -446,7 +447,10 @@ describe("semantic recall for facts", () => {
               confidence: 1,
               status: "current",
               ...(withEmbedding
-                ? { embedding: fakeEmbedding(searchText) }
+                ? {
+                    embedding: fakeEmbedding(searchText),
+                    embeddingModel: CURRENT_EMBEDDING_MODEL,
+                  }
                 : {}),
             }),
           );

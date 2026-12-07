@@ -9,6 +9,7 @@ import {
   normalizeForgetReason,
 } from "../thoughts/memoryLifecycle";
 import { extractEntityCandidates, normalizeEntityText } from "./entityMatch";
+import { CURRENT_EMBEDDING_MODEL } from "../thoughts/helpers";
 import {
   entityKind,
   entitySelector,
@@ -591,6 +592,7 @@ export async function rememberFact(
       // embedding no longer describes `searchText`.
       needsEmbedding:
         duplicate.embedding === undefined ||
+        duplicate.embeddingModel !== CURRENT_EMBEDDING_MODEL ||
         duplicate.searchText !== searchText,
     };
   }
@@ -673,10 +675,14 @@ export async function setFactEmbedding(
   factId: Id<"facts">,
   searchText: string,
   embedding: number[],
+  embeddingModel?: string,
 ): Promise<boolean> {
   const fact = await ctx.db.get(factId);
   if (fact === null || fact.searchText !== searchText) return false;
-  await ctx.db.patch(factId, { embedding });
+  await ctx.db.patch(factId, {
+    embedding,
+    ...(embeddingModel !== undefined ? { embeddingModel } : {}),
+  });
   return true;
 }
 

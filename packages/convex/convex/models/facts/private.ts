@@ -109,6 +109,7 @@ export const setEmbedding = internalMutation({
     factId: v.id("facts"),
     searchText: v.string(),
     embedding: v.array(v.float64()),
+    embeddingModel: v.optional(v.string()),
   },
   returns: v.boolean(),
   handler: async (ctx, args) => {
@@ -117,6 +118,7 @@ export const setEmbedding = internalMutation({
       args.factId,
       args.searchText,
       args.embedding,
+      args.embeddingModel,
     );
   },
 });

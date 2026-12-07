@@ -100,6 +100,7 @@ export const factFields = {
    * embedding provider is down is stored without one rather than lost.
    */
   embedding: v.optional(v.array(v.float64())),
+  embeddingModel: v.optional(v.string()),
   sourceType: factSourceType,
   sourceRef: v.optional(v.string()),
   observedAt: v.optional(v.number()),

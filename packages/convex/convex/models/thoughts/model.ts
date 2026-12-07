@@ -110,6 +110,7 @@ export async function _insertOne(
   fields: {
     content: string;
     embedding: number[];
+    embeddingModel?: string;
     metadata: ThoughtMetadata;
     userId: Id<"users">;
     isCore?: boolean;
@@ -128,6 +129,7 @@ export async function _transitionMemory(
   fields: {
     content: string;
     embedding: number[];
+    embeddingModel?: string;
     metadata: ThoughtMetadata;
     userId: Id<"users">;
     isCore?: boolean;
