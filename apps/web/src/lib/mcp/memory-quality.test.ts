@@ -88,7 +88,9 @@ describe("MCP memory quality contract", () => {
       expect(recall?.description).toContain(
         "complete current message verbatim",
       );
-      expect(recall?.description).toContain("at most one core fact");
+      expect(recall?.description).toContain(
+        "both core facts and core memories appear only when relevant or exact-matched",
+      );
       expect(recall?.inputSchema.properties).toHaveProperty("query");
       expect(capture?.description).toContain("one atomic durable narrative");
       expect(capture?.description).toContain("biographies");
@@ -170,7 +172,7 @@ describe("MCP memory quality contract", () => {
     }
   });
 
-  test("gives core one slot, facts one, and the rest to ranked memories", async () => {
+  test("spends the default window on relevance without reserving an unconditional core slot", async () => {
     // Pinned so the window below stays fresh: a clean window carries no gaps
     // block, and this test asserts that.
     vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 8, 2, 12) });
@@ -193,20 +195,13 @@ describe("MCP memory quality contract", () => {
       status: "current" as const,
       createdAt: Date.UTC(2026, 7, 1),
     });
-    // The account holds two core facts; only one fits the default window.
-    const coreFacts = [
-      factRow("fact-home", "home_city", "Fernwood"),
-      factRow("fact-timezone", "timezone", "UTC-8"),
-    ];
     // Keyword-only fact search matched on "Atlas Memory" without answering.
     const keywordFacts = [
       factRow("fact-role", "role", "Atlas Memory maintainer"),
       factRow("fact-editor", "editor", "Atlas Memory Studio"),
     ];
-    convexMocks.query
-      .mockResolvedValueOnce(coreFacts)
-      // The question names no known entity.
-      .mockResolvedValueOnce([]);
+    // Core is skipped (`coreLimitFor === 0`); only exact lookup runs as a query.
+    convexMocks.query.mockResolvedValueOnce([]);
     // Fact search embeds the query, so it is an action like thought search.
     convexMocks.action
       .mockResolvedValueOnce(keywordFacts)
@@ -306,6 +301,19 @@ describe("MCP memory quality contract", () => {
           createdAt: Date.UTC(2026, 7, 3),
           memoryStatus: "current",
         },
+        {
+          _id: "atlas-older-release",
+          content: "Atlas Memory v2.7.0 preceded v2.7.1.",
+          metadata: {
+            type: "reference",
+            topics: ["Atlas Memory"],
+            people: [],
+            actionItems: [],
+            summary: "Atlas prior release",
+          },
+          createdAt: Date.UTC(2026, 6, 15),
+          memoryStatus: "current",
+        },
       ]);
 
     const server = createMcpServer("test-convex-auth-token");
@@ -332,7 +340,6 @@ describe("MCP memory quality contract", () => {
       ) as Array<{ id: string; source: string; content: string }>;
 
       expect(context).toEqual([
-        expect.objectContaining({ id: "fact-home", source: "core" }),
         expect.objectContaining({ id: "fact-role", source: "relevance" }),
         expect.objectContaining({
           id: "core-preference",
@@ -348,12 +355,14 @@ describe("MCP memory quality contract", () => {
           id: "atlas-migration",
           source: "relevance",
         }),
+        expect.objectContaining({
+          id: "atlas-older-release",
+          source: "relevance",
+        }),
       ]);
-      // Core is asked for exactly the slots it can use, and core memories are
-      // not fetched at all. Exact is asked for its share of the rest.
-      expect(convexMocks.query).toHaveBeenCalledTimes(2);
-      expect(convexMocks.query.mock.calls[0]?.[1]).toEqual({ limit: 1 });
-      expect(convexMocks.query.mock.calls[1]?.[1]).toEqual({
+      // Core is skipped; only the exact entity lookup runs as a query.
+      expect(convexMocks.query).toHaveBeenCalledTimes(1);
+      expect(convexMocks.query.mock.calls[0]?.[1]).toEqual({
         query,
         limit: 2,
       });
@@ -369,15 +378,21 @@ describe("MCP memory quality contract", () => {
         includeHistorical: false,
       });
       expect(convexMocks.action.mock.calls[2]?.[1]).toEqual({
-        ids: ["core-preference", "atlas-version", "atlas-migration"],
+        ids: [
+          "core-preference",
+          "atlas-version",
+          "atlas-migration",
+          "atlas-older-release",
+        ],
       });
     } finally {
+      vi.useRealTimers();
       await client.close();
       await server.close();
     }
   });
 
-  test("serves facts about a named entity ahead of core and ranked memories", async () => {
+  test("serves facts about a named entity ahead of ranked memories", async () => {
     const query = "How do I reach Marisol directly?";
     const factRow = (
       id: string,
@@ -414,23 +429,16 @@ describe("MCP memory quality contract", () => {
       "role",
       "Delgado Mechanical service coordinator",
     );
-    convexMocks.query
-      .mockResolvedValueOnce([
-        {
-          ...factRow("fact-home", "Jordan", "home_city", "Fernwood"),
-          isCore: true,
-        },
-      ])
-      .mockResolvedValueOnce([
-        {
-          ...marisolLine,
-          matchedEntity: { name: "Marisol", mention: "marisol" },
-        },
-        {
-          ...marisolRole,
-          matchedEntity: { name: "Marisol", mention: "marisol" },
-        },
-      ]);
+    convexMocks.query.mockResolvedValueOnce([
+      {
+        ...marisolLine,
+        matchedEntity: { name: "Marisol", mention: "marisol" },
+      },
+      {
+        ...marisolRole,
+        matchedEntity: { name: "Marisol", mention: "marisol" },
+      },
+    ]);
     const thoughtRow = (id: string, content: string, score: number) => ({
       _id: id,
       summary: content,
@@ -450,7 +458,7 @@ describe("MCP memory quality contract", () => {
         thoughtRow("foster-blocker", "Foster Clarity is blocked.", 0.018),
       ])
       .mockResolvedValueOnce(
-        ["hvac", "delgado-credit"].map((id) => ({
+        ["hvac", "delgado-credit", "foster-blocker"].map((id) => ({
           _id: id,
           content: id,
           metadata: {
@@ -484,9 +492,9 @@ describe("MCP memory quality contract", () => {
         (firstContent as { type: "text"; text: string }).text,
       ) as Array<{ id: string; source: string }>;
 
-      // Two exact, one core, two relevance: the named entity's facts lead,
-      // the fact already served as exact is not repeated by relevance, and
-      // relevance keeps half of the non-core window.
+      // Two exact, three relevance: the named entity's facts lead, the facts
+      // already served as exact are not repeated by relevance, and all three
+      // remaining slots go to relevant thoughts.
       expect(context).toEqual([
         expect.objectContaining({
           id: "fact-marisol-line",
@@ -495,11 +503,12 @@ describe("MCP memory quality contract", () => {
           matchedEntity: { name: "Marisol", mention: "marisol" },
         }),
         expect.objectContaining({ id: "fact-marisol-role", source: "exact" }),
-        expect.objectContaining({ id: "fact-home", source: "core" }),
         expect.objectContaining({ id: "hvac", source: "relevance" }),
         expect.objectContaining({ id: "delgado-credit", source: "relevance" }),
+        expect.objectContaining({ id: "foster-blocker", source: "relevance" }),
       ]);
-      expect(convexMocks.query.mock.calls[1]?.[1]).toEqual({ query, limit: 2 });
+      expect(convexMocks.query).toHaveBeenCalledTimes(1);
+      expect(convexMocks.query.mock.calls[0]?.[1]).toEqual({ query, limit: 2 });
     } finally {
       vi.useRealTimers();
       await client.close();
@@ -793,9 +802,9 @@ describe("MCP memory quality contract", () => {
     const longContent = (seed: string) =>
       Array.from({ length: 80 }, (_, n) => `${seed} ${paragraph(n)}`).join("");
     const ids = ["atlas-a", "atlas-b", "atlas-c", "atlas-d", "atlas-e"];
-    // Core and exact (queries) and fact search (action) find nothing; thought
+    // Exact lookup (query) and fact search (action) find nothing; thought
     // search and hydration carry the five long memories.
-    convexMocks.query.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+    convexMocks.query.mockResolvedValueOnce([]);
     convexMocks.action
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce(
@@ -888,8 +897,8 @@ describe("MCP memory quality contract", () => {
   test("returns short memories whole with no budget note by default", async () => {
     // Fix the test clock so the memory stays within the freshness window.
     vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 7, 3, 12) });
-    // Core and exact queries find nothing at limit 5.
-    convexMocks.query.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+    // Exact lookup finds nothing at limit 5.
+    convexMocks.query.mockResolvedValueOnce([]);
     convexMocks.action
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([
@@ -980,10 +989,10 @@ describe("MCP memory quality contract", () => {
       createdAt,
     });
     // Two current facts disagree, the newest relevant memory is months old,
-    // and the question asks for a phone number no fact records. Core and the
-    // exact lookup are queries; fact search, thought search, and hydration
-    // are actions.
-    convexMocks.query.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+    // and the question asks for a phone number no fact records. The exact
+    // lookup is a query; fact search, thought search, and hydration are
+    // actions.
+    convexMocks.query.mockResolvedValueOnce([]);
     convexMocks.action
       .mockResolvedValueOnce([
         factRow("fact-city-a", "home_city", "Fernwood", Date.UTC(2026, 2, 1)),
@@ -1084,7 +1093,11 @@ describe("MCP memory quality contract", () => {
   });
 
   test("guides an empty brain to initialization without inventing a citation", async () => {
-    convexMocks.query.mockResolvedValue([]);
+    convexMocks.query
+      // Exact entity lookup finds nothing.
+      .mockResolvedValueOnce([])
+      // Account truly has no stored memories yet.
+      .mockResolvedValueOnce(false);
     convexMocks.action.mockResolvedValue([]);
     const server = createMcpServer("test-convex-auth-token");
     const client = new Client({ name: "memory-quality-test", version: "1" });
@@ -1109,6 +1122,41 @@ describe("MCP memory quality contract", () => {
       ]);
       // One fact search, one thought search; nothing to hydrate.
       expect(convexMocks.action).toHaveBeenCalledTimes(2);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  test("returns an empty array and empty gap when a populated brain has no matches above floor", async () => {
+    convexMocks.query
+      // Exact entity lookup finds nothing.
+      .mockResolvedValueOnce([])
+      // Account holds memories, just none relevant to this query.
+      .mockResolvedValueOnce(true);
+    convexMocks.action.mockResolvedValue([]);
+    const server = createMcpServer("test-convex-auth-token");
+    const client = new Client({ name: "memory-quality-test", version: "1" });
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair();
+
+    try {
+      await Promise.all([
+        server.connect(serverTransport),
+        client.connect(clientTransport),
+      ]);
+      const result = await client.callTool({
+        name: "recall_context",
+        arguments: { query: "Where did I go to high school?" },
+      });
+      const content = (result as { content: Array<{ text: string }> }).content;
+      expect(content.length).toBeGreaterThanOrEqual(2);
+      expect(JSON.parse(content[0]!.text)).toEqual([]);
+      const { gaps } = JSON.parse(content[1]!.text) as {
+        gaps: Array<{ kind: string; message: string }>;
+      };
+      expect(gaps.map((gap) => gap.kind)).toContain("empty");
+      expect(content.map((c) => c.text).join("\n")).not.toContain("/brain-init");
     } finally {
       await client.close();
       await server.close();

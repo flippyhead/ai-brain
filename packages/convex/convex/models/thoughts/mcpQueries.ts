@@ -4,7 +4,7 @@ import { requireMcpUserId } from "../../lib/mcpAuth";
 import { isMemoryActive } from "./memoryLifecycle";
 import { thoughtLifecycleFields, thoughtMetadata } from "./validators";
 import { _listByUser, _listCoreByUser } from "./model";
-import { isFactActive } from "../facts/model";
+import { isFactActive, listFacts } from "../facts/model";
 
 export const listByUser = query({
   args: {
@@ -127,5 +127,22 @@ export const getStats = query({
         .sort((a, b) => b.count - a.count)
         .slice(0, 10),
     };
+  },
+});
+
+/**
+ * Cheap existence check used by `recall_context` when nothing clears the
+ * relevance floor, so a populated brain returns an empty recall + gap instead
+ * of telling the caller to run `/brain-init`.
+ */
+export const hasAnyMemory = query({
+  args: {},
+  returns: v.boolean(),
+  handler: async (ctx) => {
+    const userId = await requireMcpUserId(ctx);
+    const thoughts = await _listByUser(ctx, userId, 1);
+    if (thoughts.length > 0) return true;
+    const facts = await listFacts(ctx, userId, { limit: 1 });
+    return facts.length > 0;
   },
 });

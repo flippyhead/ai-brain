@@ -249,13 +249,23 @@ export const recordedExactEntityRankings: RecordedRecallRanking[] = [
     queryName: "named entity with no predicate words",
     exactFactKeys: ["fact-marisol-line", "fact-marisol-role"],
     relevantFactKeys: ["fact-marisol-role", "fact-marisol-line"],
-    relevantThoughtKeys: ["hvac", "delgado-credit", "foster-blocker"],
+    relevantThoughtKeys: [
+      "hvac",
+      "delgado-credit",
+      "foster-blocker",
+      "atlas-bakeoff",
+    ],
   },
   {
     ...averyCore,
     queryName: "named entity by alias",
     exactFactKeys: ["fact-tomas-return", "fact-tomas-role"],
     relevantFactKeys: ["fact-tomas-role", "fact-tomas-return"],
-    relevantThoughtKeys: ["priya-cover", "atlas-bakeoff", "atlas-version"],
+    relevantThoughtKeys: [
+      "priya-cover",
+      "atlas-bakeoff",
+      "atlas-version",
+      "foster-blocker",
+    ],
   },
 ];

@@ -10,6 +10,11 @@ import {
   type RememberFactArgs,
   type RememberFactResult,
 } from "./model";
+import {
+  FACT_VECTOR_MIN_SCORE,
+  HYBRID_RRF_K,
+  HYBRID_TEXT_RRF_WEIGHT,
+} from "../recallBlend";
 
 // Matches the pattern in thoughts/actions.ts: the generated API type collapses
 // under action-to-action recursion. Runtime behavior is unchanged.
@@ -17,12 +22,10 @@ import {
 const internal = _internal as any;
 
 /**
- * Reciprocal Rank Fusion constant. Facts and thoughts fuse with the same K and
- * the same one-based ranks (`thoughts/actions.ts`), so their scores are
- * comparable when `recallBlend.ts` interleaves the two stores. Change one and
- * the blend silently weights noise.
+ * Reciprocal Rank Fusion constant shared with `thoughts/actions.ts` via
+ * `recallBlend.ts`, so fact and thought scores stay comparable.
  */
-const RRF_K = 60;
+const RRF_K = HYBRID_RRF_K;
 
 /** Candidates drawn from each retriever before fusion. */
 const CANDIDATE_CAP = MAX_FACT_SEARCH_LIMIT;
@@ -162,15 +165,21 @@ export async function hybridSearchFacts(
     filter: (q) => q.eq("userId", args.userId),
   });
 
-  const vectorRows: HydratedFact[] = await ctx.runQuery(
-    internal.models.facts.private.getRetrievableByIds,
-    {
-      userId: args.userId,
-      ids: vectorHits.map((hit) => hit._id),
-      includeHistorical: args.includeHistorical,
-      activeAt,
-    },
+  // Drop low-similarity vector hits before hydration so a small personal fact
+  // store cannot return unrelated facts on every query just to fill top-K.
+  const qualifiedVectorHits = vectorHits.filter(
+    (hit) => hit._score >= FACT_VECTOR_MIN_SCORE,
   );
+
+  const vectorRows: HydratedFact[] =
+    qualifiedVectorHits.length === 0
+      ? []
+      : await ctx.runQuery(internal.models.facts.private.getRetrievableByIds, {
+          userId: args.userId,
+          ids: qualifiedVectorHits.map((hit) => hit._id),
+          includeHistorical: args.includeHistorical,
+          activeAt,
+        });
 
   const rowById = new Map<string, HydratedFact>();
   for (const row of vectorRows) rowById.set(row.id as string, row);
@@ -179,18 +188,21 @@ export async function hybridSearchFacts(
     vectorRows.map((row) => row.id as string),
   );
 
-  // Reciprocal Rank Fusion uses one-based ranks: score = Σ 1 / (K + rank).
+  // Score-aware Reciprocal Rank Fusion matching `thoughts/actions.ts`.
   const rrf = new Map<string, number>();
-  const retrievableVectorHits = vectorHits.filter((hit) =>
-    retrievableVectorIds.has(hit._id as string),
-  );
+  const retrievableVectorHits = qualifiedVectorHits
+    .filter((hit) => retrievableVectorIds.has(hit._id as string))
+    .slice(0, CANDIDATE_CAP);
   retrievableVectorHits.forEach((hit, rank) => {
     const id = hit._id as string;
-    rrf.set(id, (rrf.get(id) ?? 0) + 1 / (RRF_K + rank + 1));
+    rrf.set(id, (rrf.get(id) ?? 0) + hit._score / (RRF_K + rank + 1));
   });
   textHits.forEach((row, rank) => {
     const id = row.id as string;
-    rrf.set(id, (rrf.get(id) ?? 0) + 1 / (RRF_K + rank + 1));
+    rrf.set(
+      id,
+      (rrf.get(id) ?? 0) + HYBRID_TEXT_RRF_WEIGHT / (RRF_K + rank + 1),
+    );
   });
 
   return [...rrf.entries()]

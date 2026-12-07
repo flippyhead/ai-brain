@@ -378,17 +378,39 @@ describe("semantic recall for facts", () => {
         query: SEMANTIC_QUERY,
       });
 
-      // Core rows are the core fetch; relevant rows are the fused ranking. The
-      // two are not deduplicated here: the blend drops a relevant hit only when
-      // it duplicates a core fact the blend actually selected.
+      // Core rows are the core fetch; relevant rows are the fused ranking
+      // after the similarity floor, so the unrelated home_city fact is
+      // excluded from relevant hits instead of stealing a recall slot.
       expect(
         rows.filter((row) => row.source === "core").map((row) => row.id),
       ).toEqual([core.factId]);
       const relevant = rows
         .filter((row) => row.source === "relevant")
         .map((row) => row.id);
-      expect(relevant[0]).toBe(therapist.factId);
-      expect(relevant).toContain(core.factId);
+      expect(relevant).toEqual([therapist.factId]);
+    });
+
+    test("drops unrelated low-similarity facts instead of filling top-K on a small store", async () => {
+      const t = convexTest(schema, modules);
+      const userId = await t.run((ctx) => ctx.db.insert("users", {}));
+      const owner = t.withIdentity({ issuer, subject: userId });
+      stubEmbeddingProvider();
+
+      await owner.action(api.models.facts.mcpActions.remember, {
+        subject: { kind: "person", name: "Jordan" },
+        predicate: "home_city",
+        value: { type: "text", value: "Fernwood" },
+        sourceType: "user_stated",
+      });
+      await rememberTherapist(owner, "Jordan", "Dr. Sam Lee");
+
+      // Neither fact shares concepts or keywords with a query about an
+      // unrelated topic; vector search returns them with ~0 cosine similarity
+      // and the floor drops both instead of leaking them into recall_context.
+      const hits = await owner.action(api.models.facts.mcpActions.search, {
+        query: "quarterly cloud infrastructure budget",
+      });
+      expect(hits).toEqual([]);
     });
   });
 

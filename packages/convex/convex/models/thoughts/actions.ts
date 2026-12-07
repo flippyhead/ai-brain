@@ -18,6 +18,11 @@ import {
 } from "./memoryLifecycle";
 import { memoryStatus, thoughtMetadata, thoughtType } from "./validators";
 import { memorySourceType } from "./validators";
+import {
+  HYBRID_RRF_K,
+  HYBRID_TEXT_RRF_WEIGHT,
+  THOUGHT_VECTOR_MIN_SCORE,
+} from "../recallBlend";
 
 // Break circular type inference — actions.ts exports are part of `internal`'s type,
 // so referencing `internal` here creates a cycle. Runtime behavior is unchanged.
@@ -382,7 +387,7 @@ export const hybridSearch = internalAction({
   handler: async (ctx, args) => {
     const limit = args.limit ?? 10;
     const candidateCap = 50;
-    const K = 60; // RRF constant
+    const K = HYBRID_RRF_K;
 
     // Generate embedding once; run vector + text in parallel
     const embedding = await ctx.runAction(
@@ -407,9 +412,16 @@ export const hybridSearch = internalAction({
       }),
     ]);
 
+    // Drop low-similarity vector tail hits before hydration so weak semantic
+    // matches cannot combine with noisy keyword hits to bury true paraphrases.
+    const qualifiedVectorHits = vectorHits.filter(
+      (hit) => hit._score >= THOUGHT_VECTOR_MIN_SCORE,
+    );
+
     // Vector indexes cannot filter optional lifecycle fields, so hydrate once
-    // and post-filter historical results. Text hits are filtered in their query.
-    const vectorIds = vectorHits.map((hit) => hit._id);
+    // and post-filter historical results, then cap back to `candidateCap`
+    // before RRF so over-fetching does not inflate tail ranks.
+    const vectorIds = qualifiedVectorHits.map((hit) => hit._id);
     const fetchedDocs: Array<{
       _id: Id<"thoughts">;
       _creationTime: number;
@@ -423,27 +435,37 @@ export const hybridSearch = internalAction({
       validTo?: number;
       supersededAt?: number;
       changeReason?: string;
-    }> = await ctx.runQuery(internal.models.thoughts.private.getByIds, {
-      ids: vectorIds,
-    });
+    }> =
+      vectorIds.length === 0
+        ? []
+        : await ctx.runQuery(internal.models.thoughts.private.getByIds, {
+            ids: vectorIds,
+          });
     const docById = new Map(fetchedDocs.map((doc) => [doc._id as string, doc]));
-    const filteredVectorHits = vectorHits.filter((hit) => {
-      const doc = docById.get(hit._id);
-      return (
-        doc !== undefined &&
-        (args.type === undefined || doc.metadata.type === args.type) &&
-        isMemoryRetrievable(doc, args.includeHistorical, activeAt)
-      );
-    });
+    const filteredVectorHits = qualifiedVectorHits
+      .filter((hit) => {
+        const doc = docById.get(hit._id);
+        return (
+          doc !== undefined &&
+          (args.type === undefined || doc.metadata.type === args.type) &&
+          isMemoryRetrievable(doc, args.includeHistorical, activeAt)
+        );
+      })
+      .slice(0, candidateCap);
 
-    // Reciprocal Rank Fusion uses one-based ranks: score = Σ 1 / (K + rank).
+    // Score-aware Reciprocal Rank Fusion: vector hits are weighted by their
+    // cosine similarity so weak tail matches (~0.32) that share a common word
+    // cannot outscore a strong pure semantic paraphrase.
     const rrf = new Map<string, number>();
     filteredVectorHits.forEach((h, rank) => {
-      rrf.set(h._id, (rrf.get(h._id) ?? 0) + 1 / (K + rank + 1));
+      rrf.set(h._id, (rrf.get(h._id) ?? 0) + h._score / (K + rank + 1));
     });
     // Cast narrows textHits to _id only; upstream `internal as any` collapses the runQuery return type.
     (textHits as Array<{ _id: string }>).forEach((h, rank) => {
-      rrf.set(h._id, (rrf.get(h._id) ?? 0) + 1 / (K + rank + 1));
+      rrf.set(
+        h._id,
+        (rrf.get(h._id) ?? 0) + HYBRID_TEXT_RRF_WEIGHT / (K + rank + 1),
+      );
     });
 
     const rankedIds = [...rrf.entries()]
