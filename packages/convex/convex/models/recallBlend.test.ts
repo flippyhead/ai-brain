@@ -1,6 +1,11 @@
 import { describe, expect, test } from "vitest";
 
-import { blendRecallContext, coreLimitFor, exactLimitFor } from "./recallBlend";
+import {
+  blendRecallContext,
+  coreLimitFor,
+  exactLimitFor,
+  selectRerankedRecall,
+} from "./recallBlend";
 
 const fact = (id: string) => ({ id });
 const thought = (id: string) => ({ _id: id });
@@ -172,5 +177,79 @@ describe("relevance slots", () => {
         expect(size(blend(limit, [exact, 4, 9, 9]))).toBe(limit);
       }
     }
+  });
+});
+
+describe("selectRerankedRecall", () => {
+  test("pins exact hits first and preserves joint cross-encoder order across facts and thoughts", () => {
+    const result = selectRerankedRecall({
+      exactFacts: [fact("ef0")],
+      relevantFacts: [fact("rf0"), fact("rf1")],
+      relevantThoughts: [thought("rt0"), thought("rt1")],
+      reranked: [
+        { id: "rt1", kind: "thought", score: 0.92 },
+        { id: "rf0", kind: "fact", score: 0.74 },
+        { id: "rt0", kind: "thought", score: 0.61 },
+        { id: "rf1", kind: "fact", score: 0.45 },
+      ],
+      limit: 4,
+      factId: (f) => f.id,
+      thoughtId: (t) => t._id,
+    });
+
+    expect(result.exactFacts.map((f) => f.id)).toEqual(["ef0"]);
+    expect(result.coreFacts).toEqual([]);
+    expect(
+      result.orderedRelevance.map((entry) => ({
+        kind: entry.kind,
+        id: entry.kind === "fact" ? entry.item.id : entry.item._id,
+        score: entry.score,
+      })),
+    ).toEqual([
+      { kind: "thought", id: "rt1", score: 0.92 },
+      { kind: "fact", id: "rf0", score: 0.74 },
+      { kind: "thought", id: "rt0", score: 0.61 },
+    ]);
+    expect(result.relevanceFacts.map((f) => f.id)).toEqual(["rf0"]);
+    expect(result.relevanceThoughts.map((t) => t._id)).toEqual(["rt1", "rt0"]);
+  });
+
+  test("never repeats an exact fact or unknown id and respects empty abstention", () => {
+    const named = fact("named");
+    const deduped = selectRerankedRecall({
+      exactFacts: [named],
+      relevantFacts: [named, fact("rf0")],
+      relevantThoughts: [thought("rt0")],
+      reranked: [
+        { id: "named", kind: "fact", score: 0.99 },
+        { id: "unknown-id", kind: "thought", score: 0.88 },
+        { id: "rt0", kind: "thought", score: 0.77 },
+        { id: "rf0", kind: "fact", score: 0.55 },
+      ],
+      limit: 3,
+      factId: (f) => f.id,
+      thoughtId: (t) => t._id,
+    });
+
+    expect(deduped.exactFacts.map((f) => f.id)).toEqual(["named"]);
+    expect(
+      deduped.orderedRelevance.map((entry) =>
+        entry.kind === "fact" ? entry.item.id : entry.item._id,
+      ),
+    ).toEqual(["rt0", "rf0"]);
+
+    const abstained = selectRerankedRecall({
+      exactFacts: [],
+      relevantFacts: [fact("rf0")],
+      relevantThoughts: [thought("rt0")],
+      reranked: [],
+      limit: 5,
+      factId: (f) => f.id,
+      thoughtId: (t) => t._id,
+    });
+    expect(abstained.exactFacts).toEqual([]);
+    expect(abstained.orderedRelevance).toEqual([]);
+    expect(abstained.relevanceFacts).toEqual([]);
+    expect(abstained.relevanceThoughts).toEqual([]);
   });
 });

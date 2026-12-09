@@ -155,3 +155,90 @@ export function blendRecallContext<Fact, Thought, Exact extends Fact = Fact>({
     relevanceThoughts,
   };
 }
+
+export type OrderedRelevanceItem<Fact, Thought> =
+  | { kind: "fact"; item: Fact; score: number }
+  | { kind: "thought"; item: Thought; score: number };
+
+export type RerankedRecallSelection<Fact, Thought, Exact extends Fact = Fact> =
+  RecallBlend<Fact, Thought, Exact> & {
+    /**
+     * Relevance hits in the cross-encoder's joint order across facts and
+     * thoughts, so a stronger thought outranks a weaker fact and vice versa.
+     */
+    orderedRelevance: Array<OrderedRelevanceItem<Fact, Thought>>;
+  };
+
+/**
+ * Assembles the recall window from exact entity hits plus Stage-2 reranked
+ * relevance items. Exact hits stay pinned ahead of ranked items; remaining
+ * slots follow the cross-encoder's joint score order without repeating any
+ * exact fact.
+ */
+export function selectRerankedRecall<Fact, Thought, Exact extends Fact = Fact>({
+  exactFacts,
+  relevantFacts,
+  relevantThoughts,
+  reranked,
+  limit,
+  factId,
+  thoughtId,
+}: {
+  exactFacts: readonly Exact[];
+  relevantFacts: readonly Fact[];
+  relevantThoughts: readonly Thought[];
+  reranked: ReadonlyArray<{
+    id: string;
+    kind: "fact" | "thought";
+    score: number;
+  }>;
+  limit: number;
+  factId: (fact: Fact) => string;
+  thoughtId: (thought: Thought) => string;
+}): RerankedRecallSelection<Fact, Thought, Exact> {
+  const selectedExactFacts = exactFacts.slice(0, exactLimitFor(limit));
+  const takenFactIds = new Set(selectedExactFacts.map(factId));
+  const takenThoughtIds = new Set<string>();
+
+  const factById = new Map<string, Fact>();
+  for (const fact of relevantFacts) factById.set(factId(fact), fact);
+  const thoughtById = new Map<string, Thought>();
+  for (const thought of relevantThoughts)
+    thoughtById.set(thoughtId(thought), thought);
+
+  const remainingSlots = Math.max(0, limit - selectedExactFacts.length);
+  const relevanceFacts: Fact[] = [];
+  const relevanceThoughts: Thought[] = [];
+  const orderedRelevance: Array<OrderedRelevanceItem<Fact, Thought>> = [];
+
+  for (const hit of reranked) {
+    if (orderedRelevance.length >= remainingSlots) break;
+    if (hit.kind === "fact") {
+      if (takenFactIds.has(hit.id)) continue;
+      const fact = factById.get(hit.id);
+      if (!fact) continue;
+      takenFactIds.add(hit.id);
+      relevanceFacts.push(fact);
+      orderedRelevance.push({ kind: "fact", item: fact, score: hit.score });
+    } else {
+      if (takenThoughtIds.has(hit.id)) continue;
+      const thought = thoughtById.get(hit.id);
+      if (!thought) continue;
+      takenThoughtIds.add(hit.id);
+      relevanceThoughts.push(thought);
+      orderedRelevance.push({
+        kind: "thought",
+        item: thought,
+        score: hit.score,
+      });
+    }
+  }
+
+  return {
+    exactFacts: selectedExactFacts,
+    coreFacts: [],
+    relevanceFacts,
+    relevanceThoughts,
+    orderedRelevance,
+  };
+}

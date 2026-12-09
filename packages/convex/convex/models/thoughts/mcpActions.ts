@@ -3,6 +3,7 @@ import { internal as _internal } from "../../_generated/api";
 import type { Id } from "../../_generated/dataModel";
 import { v, type Infer } from "convex/values";
 import { requireMcpUserId } from "../../lib/mcpAuth";
+import { rerankCandidates, truncateRerankSnippet } from "../../lib/rerank";
 import type { MemoryStatus } from "./memoryLifecycle";
 import {
   memorySourceType,
@@ -14,18 +15,7 @@ import {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const internal = _internal as any;
 
-const SNIPPET_CHARS = 240;
-
-function truncateSnippet(content: string): string {
-  const chars: string[] = [];
-  for (const ch of content) {
-    if (chars.length >= SNIPPET_CHARS) {
-      return chars.join("") + "…";
-    }
-    chars.push(ch);
-  }
-  return content;
-}
+const truncateSnippet = truncateRerankSnippet;
 
 export const capture = action({
   args: {
@@ -327,5 +317,51 @@ export const timeline = action({
     }
 
     return mapped;
+  },
+});
+
+/**
+ * Stage-2 cross-encoder reranker for `recall_context`. Runs inside Convex so
+ * `VOYAGE_API_KEY` stays alongside `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`.
+ * Returns `{ applied: false, results: [] }` when the key is unset or the
+ * provider fails/times out, letting the caller fall back to hybrid blend.
+ */
+export const rerank = action({
+  args: {
+    query: v.string(),
+    candidates: v.array(
+      v.object({
+        id: v.string(),
+        kind: v.union(v.literal("fact"), v.literal("thought")),
+        text: v.string(),
+        createdAt: v.optional(v.number()),
+      }),
+    ),
+    topK: v.optional(v.number()),
+  },
+  returns: v.object({
+    applied: v.boolean(),
+    results: v.array(
+      v.object({
+        id: v.string(),
+        kind: v.union(v.literal("fact"), v.literal("thought")),
+        score: v.float64(),
+      }),
+    ),
+  }),
+  handler: async (ctx, args) => {
+    await requireMcpUserId(ctx);
+    const outcome = await rerankCandidates(args.query, args.candidates, {
+      apiKey: process.env.VOYAGE_API_KEY,
+      topK: args.topK,
+    });
+    return {
+      applied: outcome.applied,
+      results: outcome.results.map((entry) => ({
+        id: entry.item.id,
+        kind: entry.item.kind,
+        score: entry.score,
+      })),
+    };
   },
 });
