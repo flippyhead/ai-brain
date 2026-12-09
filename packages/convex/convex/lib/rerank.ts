@@ -35,6 +35,9 @@ export const RERANK_TIMEOUT_MS = 1_500;
 /** Max characters sent per candidate document to keep latency and cost tight. */
 const MAX_DOCUMENT_CHARS = 1_200;
 
+/** Max characters in the snippet portion of a thought rerank document. */
+export const RERANK_SNIPPET_CHARS = 240;
+
 export const RERANK_INSTRUCTION =
   "Prioritize memories that directly answer the user's question, match the named topic or paraphrase, and prefer newer current decisions over older plans or tangential personal details.";
 
@@ -54,6 +57,56 @@ export type RerankResult<T extends RerankCandidate> = {
   applied: boolean;
   results: Array<RerankScoredItem<T>>;
 };
+
+/**
+ * Truncates raw thought content to the exact 240-code-point snippet window
+ * used by `thoughts.mcpActions.search`, so both `recall_context` and
+ * `evalRecall` feed the cross-encoder identical thought documents.
+ */
+export function truncateRerankSnippet(content: string): string {
+  const chars: string[] = [];
+  for (const ch of content) {
+    if (chars.length >= RERANK_SNIPPET_CHARS) {
+      return chars.join("") + "…";
+    }
+    chars.push(ch);
+  }
+  return content;
+}
+
+export function buildFactRerankCandidate(fact: {
+  id: string;
+  statement: string;
+  createdAt?: number;
+}): RerankCandidate {
+  return {
+    id: fact.id,
+    kind: "fact",
+    text: fact.statement,
+    createdAt: fact.createdAt,
+  };
+}
+
+export function buildThoughtRerankCandidate(thought: {
+  id: string;
+  type: string;
+  summary: string;
+  topics: readonly string[];
+  snippet?: string;
+  content?: string;
+  createdAt?: number;
+}): RerankCandidate {
+  const topicsPart =
+    thought.topics.length > 0 ? ` | Topics: ${thought.topics.join(", ")}` : "";
+  const snippet =
+    thought.snippet ?? truncateRerankSnippet(thought.content ?? "");
+  return {
+    id: thought.id,
+    kind: "thought",
+    text: `[${thought.type}] ${thought.summary}${topicsPart}\n${snippet}`,
+    createdAt: thought.createdAt,
+  };
+}
 
 export function formatRerankDocument(candidate: RerankCandidate): string {
   const datePart =

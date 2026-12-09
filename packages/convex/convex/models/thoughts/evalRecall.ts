@@ -15,6 +15,8 @@ import {
   selectRerankedRecall,
 } from "../recallBlend";
 import {
+  buildFactRerankCandidate,
+  buildThoughtRerankCandidate,
   RERANK_FACT_CANDIDATE_POOL,
   RERANK_THOUGHT_CANDIDATE_POOL,
   rerankCandidates,
@@ -221,6 +223,11 @@ export const runBaseline = internalAction({
           const hits: Array<{
             _id: Id<"thoughts">;
             content: string;
+            metadata: {
+              type: string;
+              summary: string;
+              topics: string[];
+            };
             createdAt: number;
             memoryStatus: "current" | "superseded" | "retracted";
           }> = await ctx.runAction(
@@ -253,17 +260,23 @@ export const runBaseline = internalAction({
           const rerankOutcome = await rerankCandidates(
             query.query,
             [
-              ...relevantFactRows.map((row) => ({
-                id: row.id,
-                kind: "fact" as const,
-                text: row.statement,
-              })),
-              ...hits.map((hit) => ({
-                id: hit._id as string,
-                kind: "thought" as const,
-                text: hit.content,
-                createdAt: hit.createdAt,
-              })),
+              ...relevantFactRows.map((row) =>
+                buildFactRerankCandidate({
+                  id: row.id,
+                  statement: row.statement,
+                  createdAt: row.createdAt,
+                }),
+              ),
+              ...hits.map((hit) =>
+                buildThoughtRerankCandidate({
+                  id: hit._id as string,
+                  type: hit.metadata.type,
+                  summary: hit.metadata.summary,
+                  topics: hit.metadata.topics,
+                  content: hit.content,
+                  createdAt: hit.createdAt,
+                }),
+              ),
             ],
             {
               apiKey: process.env.VOYAGE_API_KEY,

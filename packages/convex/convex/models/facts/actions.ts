@@ -222,6 +222,7 @@ export type RecalledFact = {
   id: string;
   statement: string;
   status: string;
+  createdAt: number;
   source: "exact" | "core" | "relevant";
 };
 
@@ -285,6 +286,7 @@ export async function recallFacts(
       id: fact.id as string,
       statement: fact.statement,
       status: fact.status,
+      createdAt: fact.createdAt,
       source,
     });
   return [
@@ -309,6 +311,7 @@ export const recall = internalAction({
       id: v.string(),
       statement: v.string(),
       status: v.string(),
+      createdAt: v.number(),
       source: v.union(
         v.literal("exact"),
         v.literal("core"),

@@ -3,7 +3,7 @@ import { internal as _internal } from "../../_generated/api";
 import type { Id } from "../../_generated/dataModel";
 import { v, type Infer } from "convex/values";
 import { requireMcpUserId } from "../../lib/mcpAuth";
-import { rerankCandidates } from "../../lib/rerank";
+import { rerankCandidates, truncateRerankSnippet } from "../../lib/rerank";
 import type { MemoryStatus } from "./memoryLifecycle";
 import {
   memorySourceType,
@@ -15,18 +15,7 @@ import {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const internal = _internal as any;
 
-const SNIPPET_CHARS = 240;
-
-function truncateSnippet(content: string): string {
-  const chars: string[] = [];
-  for (const ch of content) {
-    if (chars.length >= SNIPPET_CHARS) {
-      return chars.join("") + "…";
-    }
-    chars.push(ch);
-  }
-  return content;
-}
+const truncateSnippet = truncateRerankSnippet;
 
 export const capture = action({
   args: {

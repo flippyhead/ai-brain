@@ -1,6 +1,8 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { api } from "@repo/db/convex/_generated/api";
 import {
+  buildFactRerankCandidate,
+  buildThoughtRerankCandidate,
   RERANK_FACT_CANDIDATE_POOL,
   RERANK_THOUGHT_CANDIDATE_POOL,
 } from "@repo/db/convex/lib/rerank";
@@ -817,22 +819,23 @@ export function createMcpServer(convexAuthToken: string) {
       const rerankInput = [
         ...relevantFacts
           .filter((fact) => !pinnedExactIds.has(fact.id))
-          .map((fact) => ({
-            id: fact.id,
-            kind: "fact" as const,
-            text: fact.statement,
-            createdAt: fact.createdAt,
-          })),
-        ...index.map((row) => {
-          const topicsPart =
-            row.topics.length > 0 ? ` | Topics: ${row.topics.join(", ")}` : "";
-          return {
+          .map((fact) =>
+            buildFactRerankCandidate({
+              id: fact.id,
+              statement: fact.statement,
+              createdAt: fact.createdAt,
+            }),
+          ),
+        ...index.map((row) =>
+          buildThoughtRerankCandidate({
             id: row._id,
-            kind: "thought" as const,
-            text: `[${row.type}] ${row.summary}${topicsPart}\n${row.snippet}`,
+            type: row.type,
+            summary: row.summary,
+            topics: row.topics,
+            snippet: row.snippet,
             createdAt: row.createdAt,
-          };
-        }),
+          }),
+        ),
       ];
 
       type RerankActionResponse = {

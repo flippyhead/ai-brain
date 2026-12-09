@@ -1,11 +1,14 @@
 import { describe, expect, test, vi } from "vitest";
 
 import {
+  buildFactRerankCandidate,
   buildRerankQuery,
+  buildThoughtRerankCandidate,
   formatRerankDocument,
   RERANK_INSTRUCTION,
   RERANK_MIN_SCORE,
   rerankCandidates,
+  truncateRerankSnippet,
   VOYAGE_RERANK_MODEL,
   VOYAGE_RERANK_URL,
   type RerankCandidate,
@@ -157,5 +160,37 @@ describe("Voyage Stage-2 reranker", () => {
     } finally {
       warnSpy.mockRestore();
     }
+  });
+
+  test("builds identical rerank candidates from pre-truncated MCP snippets and raw eval content", () => {
+    const longContent = "A".repeat(300);
+    const createdAt = Date.UTC(2026, 8, 4);
+    const fromMcp = buildThoughtRerankCandidate({
+      id: "thought-1",
+      type: "decision",
+      summary: "Keep Convex",
+      topics: ["ai-brain", "search"],
+      snippet: truncateRerankSnippet(longContent),
+      createdAt,
+    });
+    const fromEval = buildThoughtRerankCandidate({
+      id: "thought-1",
+      type: "decision",
+      summary: "Keep Convex",
+      topics: ["ai-brain", "search"],
+      content: longContent,
+      createdAt,
+    });
+    expect(fromEval).toEqual(fromMcp);
+    expect(formatRerankDocument(fromEval)).toBe(formatRerankDocument(fromMcp));
+
+    const factCandidate = buildFactRerankCandidate({
+      id: "fact-1",
+      statement: "Peter — home_city: Friday Harbor.",
+      createdAt,
+    });
+    expect(formatRerankDocument(factCandidate)).toBe(
+      "[fact (2026-09-04)] Peter — home_city: Friday Harbor.",
+    );
   });
 });
