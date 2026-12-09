@@ -9,6 +9,7 @@ import {
   buildRememberSummary,
   isRememberOutcome,
   preflightRemember,
+  ROUTER_JSON_SCHEMA,
   verifyMemoryRoute,
   type MemoryRouterContext,
 } from "./router";
@@ -372,6 +373,26 @@ describe("remember router pure pipeline", () => {
         { kind: "ask", disposition: "needs_confirmation", domains: [], links: [] },
       ]),
     ).toBe("Saved 1 fact and 1 thought; 1 item needs confirmation.");
+  });
+
+  test("ROUTER_JSON_SCHEMA complies with Anthropic structured-output constraints", () => {
+    const walk = (node: unknown) => {
+      if (!node || typeof node !== "object") return;
+      const obj = node as Record<string, unknown>;
+      // Anthropic output_config.format.json_schema rejects maxItems and
+      // rejects enum paired with a nullable type array (must use anyOf).
+      expect(obj).not.toHaveProperty("maxItems");
+      if (Array.isArray(obj.type) && "enum" in obj) {
+        throw new Error(
+          `Nullable enum must use anyOf rather than type array + enum: ${JSON.stringify(obj)}`,
+        );
+      }
+      for (const value of Object.values(obj)) {
+        if (Array.isArray(value)) value.forEach(walk);
+        else walk(value);
+      }
+    };
+    walk(ROUTER_JSON_SCHEMA);
   });
 });
 
