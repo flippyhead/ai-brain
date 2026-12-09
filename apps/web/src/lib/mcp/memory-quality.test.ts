@@ -260,6 +260,7 @@ describe("MCP memory quality contract", () => {
           memoryStatus: "current",
         },
       ])
+      .mockResolvedValueOnce({ applied: false, results: [] })
       .mockResolvedValueOnce([
         {
           _id: "core-preference",
@@ -366,18 +367,22 @@ describe("MCP memory quality contract", () => {
         query,
         limit: 2,
       });
-      // Fact and thought search stay parallel and receive the same request.
+      // Fact and thought search stay parallel and draw the wider rerank candidate pools.
       expect(convexMocks.action.mock.calls[0]?.[1]).toEqual({
         query,
-        limit: 5,
+        limit: 10,
         includeHistorical: false,
       });
       expect(convexMocks.action.mock.calls[1]?.[1]).toMatchObject({
         query,
-        limit: 5,
+        limit: 15,
         includeHistorical: false,
       });
-      expect(convexMocks.action.mock.calls[2]?.[1]).toEqual({
+      expect(convexMocks.action.mock.calls[2]?.[1]).toMatchObject({
+        query,
+        topK: 5,
+      });
+      expect(convexMocks.action.mock.calls[3]?.[1]).toEqual({
         ids: [
           "core-preference",
           "atlas-version",
@@ -457,6 +462,7 @@ describe("MCP memory quality contract", () => {
         thoughtRow("delgado-credit", "Delgado owes a $180 credit.", 0.019),
         thoughtRow("foster-blocker", "Foster Clarity is blocked.", 0.018),
       ])
+      .mockResolvedValueOnce({ applied: false, results: [] })
       .mockResolvedValueOnce(
         ["hvac", "delgado-credit", "foster-blocker"].map((id) => ({
           _id: id,
@@ -543,6 +549,7 @@ describe("MCP memory quality contract", () => {
           memoryStatus: "current",
         },
       ])
+      .mockResolvedValueOnce({ applied: false, results: [] })
       .mockResolvedValueOnce([
         {
           _id: "atlas-version",
@@ -604,7 +611,7 @@ describe("MCP memory quality contract", () => {
       });
       expect(convexMocks.action.mock.calls[0]?.[1]).toMatchObject({
         query: "Atlas Memory status?",
-        limit: 2,
+        limit: 10,
       });
     } finally {
       await client.close();
@@ -819,6 +826,7 @@ describe("MCP memory quality contract", () => {
           memoryStatus: "current",
         })),
       )
+      .mockResolvedValueOnce({ applied: false, results: [] })
       .mockResolvedValueOnce(
         ids.map((id, n) => ({
           _id: id,
@@ -913,6 +921,7 @@ describe("MCP memory quality contract", () => {
           memoryStatus: "current",
         },
       ])
+      .mockResolvedValueOnce({ applied: false, results: [] })
       .mockResolvedValueOnce([
         {
           _id: "atlas-version",
@@ -1015,6 +1024,7 @@ describe("MCP memory quality contract", () => {
           memoryStatus: "current",
         },
       ])
+      .mockResolvedValueOnce({ applied: false, results: [] })
       .mockResolvedValueOnce([
         {
           _id: "moving-note",
@@ -1157,6 +1167,165 @@ describe("MCP memory quality contract", () => {
       };
       expect(gaps.map((gap) => gap.kind)).toContain("empty");
       expect(content.map((c) => c.text).join("\n")).not.toContain("/brain-init");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  test("orders cross-store recall by cross-encoder score and drops unrelated facts below floor", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 8, 2, 12) });
+    const factRow = (id: string, predicate: string, value: string) => ({
+      id,
+      statement: `Jordan — ${predicate}: ${value}.`,
+      subject: {
+        id: "entity-jordan",
+        key: "person:jordan",
+        kind: "person",
+        name: "Jordan",
+        aliases: [],
+      },
+      predicate,
+      value: { type: "text", value },
+      sourceType: "user_stated" as const,
+      confidence: 1,
+      isCore: false,
+      status: "current" as const,
+      createdAt: Date.UTC(2026, 7, 25),
+    });
+
+    convexMocks.query.mockResolvedValueOnce([]);
+    convexMocks.action
+      // Stage 1 returns an unrelated dinner reservation fact ahead of a relevant role fact.
+      .mockResolvedValueOnce([
+        factRow("fact-dinner", "dinner_reservation", "Oct 23 at Harbor Bistro"),
+        factRow("fact-role", "role", "Atlas Memory maintainer"),
+      ])
+      // Stage 1 returns the bake-off decision thought plus a distractor thought.
+      .mockResolvedValueOnce([
+        {
+          _id: "thought-bakeoff",
+          summary: "Memory bake-off decision",
+          snippet: "Decided to keep Convex with upgraded embeddings and reranking.",
+          type: "decision",
+          topics: ["ai-brain", "architecture"],
+          score: 0.018,
+          createdAt: Date.UTC(2026, 7, 30),
+          memoryStatus: "current",
+        },
+        {
+          _id: "thought-distractor",
+          summary: "Old lunch note",
+          snippet: "Tried a new sandwich place.",
+          type: "reference",
+          topics: ["food"],
+          score: 0.012,
+          createdAt: Date.UTC(2026, 7, 10),
+          memoryStatus: "current",
+        },
+      ])
+      // Stage 2 cross-encoder puts the decision thought first, role fact second,
+      // and drops both the unrelated dinner fact and the distractor thought.
+      .mockResolvedValueOnce({
+        applied: true,
+        results: [
+          { id: "thought-bakeoff", kind: "thought", score: 0.91 },
+          { id: "fact-role", kind: "fact", score: 0.35 },
+        ],
+      })
+      // Hydration runs only for surviving thoughts.
+      .mockResolvedValueOnce([
+        {
+          _id: "thought-bakeoff",
+          content: "Decided to keep Convex with upgraded embeddings and reranking.",
+          metadata: {
+            type: "decision",
+            topics: ["ai-brain", "architecture"],
+            people: [],
+            actionItems: [],
+            summary: "Memory bake-off decision",
+          },
+          createdAt: Date.UTC(2026, 7, 30),
+          memoryStatus: "current",
+        },
+      ]);
+
+    const server = createMcpServer("test-convex-auth-token");
+    const client = new Client({ name: "memory-quality-test", version: "1" });
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair();
+
+    try {
+      await Promise.all([
+        server.connect(serverTransport),
+        client.connect(clientTransport),
+      ]);
+      const result = await client.callTool({
+        name: "recall_context",
+        arguments: { query: "What did we decide in the memory bake-off?", limit: 5 },
+      });
+      const content = (result as { content: Array<{ text: string }> }).content;
+      const rows = JSON.parse(content[0]!.text) as Array<{
+        id: string;
+        memoryKind: string;
+        score?: number;
+      }>;
+      expect(rows.map((row) => ({ id: row.id, memoryKind: row.memoryKind, score: row.score }))).toEqual([
+        { id: "thought-bakeoff", memoryKind: "thought", score: 0.91 },
+        { id: "fact-role", memoryKind: "fact", score: 0.35 },
+      ]);
+      expect(convexMocks.action.mock.calls[3]?.[1]).toEqual({
+        ids: ["thought-bakeoff"],
+      });
+    } finally {
+      vi.useRealTimers();
+      await client.close();
+      await server.close();
+    }
+  });
+
+  test("abstains with an empty gap when the cross-encoder rejects every candidate", async () => {
+    convexMocks.query.mockResolvedValueOnce([]);
+    convexMocks.action
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          _id: "weak-note",
+          summary: "Tangential note",
+          snippet: "Unrelated topic.",
+          type: "reference",
+          topics: [],
+          score: 0.015,
+          createdAt: Date.UTC(2026, 7, 20),
+          memoryStatus: "current",
+        },
+      ])
+      .mockResolvedValueOnce({ applied: true, results: [] });
+
+    const server = createMcpServer("test-convex-auth-token");
+    const client = new Client({ name: "memory-quality-test", version: "1" });
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair();
+
+    try {
+      await Promise.all([
+        server.connect(serverTransport),
+        client.connect(clientTransport),
+      ]);
+      const result = await client.callTool({
+        name: "recall_context",
+        arguments: { query: "Where did I go to high school?", limit: 5 },
+      });
+      const content = (result as { content: Array<{ text: string }> }).content;
+      expect(content.length).toBeGreaterThanOrEqual(2);
+      expect(JSON.parse(content[0]!.text)).toEqual([]);
+      const { gaps } = JSON.parse(content[1]!.text) as {
+        gaps: Array<{ kind: string }>;
+      };
+      expect(gaps.map((gap) => gap.kind)).toContain("empty");
+      expect(content.map((c) => c.text).join("\n")).not.toContain("/brain-init");
+      // No thought hydration call when cross-encoder abstains.
+      expect(convexMocks.action).toHaveBeenCalledTimes(3);
     } finally {
       await client.close();
       await server.close();

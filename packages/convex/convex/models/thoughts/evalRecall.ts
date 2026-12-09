@@ -12,7 +12,13 @@ import {
   blendRecallContext,
   coreLimitFor,
   exactLimitFor,
+  selectRerankedRecall,
 } from "../recallBlend";
+import {
+  RERANK_FACT_CANDIDATE_POOL,
+  RERANK_THOUGHT_CANDIDATE_POOL,
+  rerankCandidates,
+} from "../../lib/rerank";
 import {
   buildThoughtEmbeddingText,
   CURRENT_EMBEDDING_MODEL,
@@ -215,13 +221,14 @@ export const runBaseline = internalAction({
           const hits: Array<{
             _id: Id<"thoughts">;
             content: string;
+            createdAt: number;
             memoryStatus: "current" | "superseded" | "retracted";
           }> = await ctx.runAction(
             internal.models.thoughts.actions.hybridSearch,
             {
               userId,
               query: query.query,
-              limit: SEARCH_LIMIT,
+              limit: Math.max(SEARCH_LIMIT, RERANK_THOUGHT_CANDIDATE_POOL),
               includeHistorical: query.includeHistorical,
             },
           );
@@ -229,15 +236,39 @@ export const runBaseline = internalAction({
           const factRows = await recallFacts(ctx, {
             userId,
             query: query.query,
-            // Exactly what recall_context fetches at SEARCH_LIMIT. Core facts
-            // come newest first and exact hits best match first, so the fetch
-            // at a smaller cutoff is a prefix of this one and the blend slices
-            // it per cutoff.
-            limit: SEARCH_LIMIT,
+            // Fetch the same wider pool recall_context feeds into Stage-2
+            // reranking so the harness scores the exact window MCP serves.
+            limit: Math.max(SEARCH_LIMIT, RERANK_FACT_CANDIDATE_POOL),
             coreLimit: coreLimitFor(SEARCH_LIMIT),
             exactLimit: exactLimitFor(SEARCH_LIMIT),
             includeHistorical: query.includeHistorical,
           });
+
+          const exactFactRows = factRows.filter(
+            (row) => row.source === "exact",
+          );
+          const relevantFactRows = factRows.filter(
+            (row) => row.source === "relevant",
+          );
+          const rerankOutcome = await rerankCandidates(
+            query.query,
+            [
+              ...relevantFactRows.map((row) => ({
+                id: row.id,
+                kind: "fact" as const,
+                text: row.statement,
+              })),
+              ...hits.map((hit) => ({
+                id: hit._id as string,
+                kind: "thought" as const,
+                text: hit.content,
+                createdAt: hit.createdAt,
+              })),
+            ],
+            {
+              apiKey: process.env.VOYAGE_API_KEY,
+            },
+          );
 
           const toFactResult = (row: {
             id: string;
@@ -277,12 +308,33 @@ export const runBaseline = internalAction({
           // than sliced from one oversized list — the core allocation itself
           // depends on the limit.
           const blendAt = (limit: number): RetrievalEvaluationResult[] => {
+            if (rerankOutcome.applied) {
+              const selected = selectRerankedRecall({
+                exactFacts: exactFactRows,
+                relevantFacts: relevantFactRows,
+                relevantThoughts: hits,
+                reranked: rerankOutcome.results.map((entry) => ({
+                  id: entry.item.id,
+                  kind: entry.item.kind,
+                  score: entry.score,
+                })),
+                limit,
+                factId: (row) => row.id,
+                thoughtId: (hit) => hit._id as string,
+              });
+              return [
+                ...selected.exactFacts.map(toFactResult),
+                ...selected.orderedRelevance.map((entry) =>
+                  entry.kind === "fact"
+                    ? toFactResult(entry.item)
+                    : toThoughtResult(entry.item),
+                ),
+              ];
+            }
             const blend = blendRecallContext({
-              exactFacts: factRows.filter((row) => row.source === "exact"),
+              exactFacts: exactFactRows,
               coreFacts: factRows.filter((row) => row.source === "core"),
-              relevantFacts: factRows.filter(
-                (row) => row.source === "relevant",
-              ),
+              relevantFacts: relevantFactRows,
               relevantThoughts: hits,
               limit,
               factId: (row) => row.id,

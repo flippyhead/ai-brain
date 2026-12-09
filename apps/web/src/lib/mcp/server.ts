@@ -1,9 +1,15 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { api } from "@repo/db/convex/_generated/api";
 import {
+  RERANK_FACT_CANDIDATE_POOL,
+  RERANK_THOUGHT_CANDIDATE_POOL,
+} from "@repo/db/convex/lib/rerank";
+import {
   blendRecallContext,
   coreLimitFor,
   exactLimitFor,
+  type OrderedRelevanceItem,
+  selectRerankedRecall,
 } from "@repo/db/convex/models/recallBlend";
 import {
   computeRecallGaps,
@@ -745,6 +751,11 @@ export function createMcpServer(convexAuthToken: string) {
       // The exact tier is skipped the same way at limit one.
       const coreLimit = coreLimitFor(limit);
       const exactLimit = exactLimitFor(limit);
+      const factCandidateLimit = Math.max(limit, RERANK_FACT_CANDIDATE_POOL);
+      const thoughtCandidateLimit = Math.max(
+        limit,
+        RERANK_THOUGHT_CANDIDATE_POOL,
+      );
       const [coreFacts, relevantFacts, index, exactFacts]: [
         ContextFact[],
         ContextFact[],
@@ -758,12 +769,12 @@ export function createMcpServer(convexAuthToken: string) {
             }),
         convex.action(api.models.facts.mcpActions.search, {
           query,
-          limit,
+          limit: factCandidateLimit,
           includeHistorical,
         }),
         convex.action(api.models.thoughts.mcpActions.search, {
           query,
-          limit,
+          limit: thoughtCandidateLimit,
           includeHistorical,
         }),
         exactLimit === 0
@@ -796,19 +807,102 @@ export function createMcpServer(convexAuthToken: string) {
         }
       }
 
-      const {
-        exactFacts: selectedExactFacts,
-        coreFacts: selectedCoreFacts,
-        relevanceFacts,
-        relevanceThoughts: relevanceIndex,
-      } = blendRecallContext({
-        exactFacts,
-        coreFacts,
-        relevantFacts,
-        relevantThoughts: index,
-        limit,
-        factId: (fact) => fact.id,
-      });
+      const pinnedExactIds = new Set(
+        exactFacts.slice(0, exactLimit).map((fact) => fact.id),
+      );
+      const remainingSlots = Math.max(
+        0,
+        limit - Math.min(exactFacts.length, exactLimit),
+      );
+      const rerankInput = [
+        ...relevantFacts
+          .filter((fact) => !pinnedExactIds.has(fact.id))
+          .map((fact) => ({
+            id: fact.id,
+            kind: "fact" as const,
+            text: fact.statement,
+            createdAt: fact.createdAt,
+          })),
+        ...index.map((row) => {
+          const topicsPart =
+            row.topics.length > 0 ? ` | Topics: ${row.topics.join(", ")}` : "";
+          return {
+            id: row._id,
+            kind: "thought" as const,
+            text: `[${row.type}] ${row.summary}${topicsPart}\n${row.snippet}`,
+            createdAt: row.createdAt,
+          };
+        }),
+      ];
+
+      type RerankActionResponse = {
+        applied: boolean;
+        results: Array<{
+          id: string;
+          kind: "fact" | "thought";
+          score: number;
+        }>;
+      };
+      let rerankResponse: RerankActionResponse | null = null;
+      if (rerankInput.length > 0 && remainingSlots > 0) {
+        try {
+          const response = (await convex.action(
+            api.models.thoughts.mcpActions.rerank,
+            {
+              query,
+              candidates: rerankInput,
+              topK: remainingSlots,
+            },
+          )) as RerankActionResponse | undefined;
+          if (response && typeof response.applied === "boolean") {
+            rerankResponse = response;
+          }
+        } catch (error) {
+          console.warn(
+            `[recall_context] rerank action failed; falling back to hybrid blend (${
+              error instanceof Error ? error.message : String(error)
+            })`,
+          );
+        }
+      }
+
+      let selectedExactFacts: ExactFact[];
+      let selectedCoreFacts: ContextFact[];
+      let relevanceFacts: ContextFact[];
+      let relevanceIndex: IndexRow[];
+      let orderedRelevance: Array<
+        OrderedRelevanceItem<ContextFact, IndexRow>
+      > | null = null;
+
+      if (rerankResponse?.applied) {
+        const selected = selectRerankedRecall({
+          exactFacts,
+          relevantFacts,
+          relevantThoughts: index,
+          reranked: rerankResponse.results,
+          limit,
+          factId: (fact) => fact.id,
+          thoughtId: (row) => row._id,
+        });
+        selectedExactFacts = selected.exactFacts;
+        selectedCoreFacts = selected.coreFacts;
+        relevanceFacts = selected.relevanceFacts;
+        relevanceIndex = selected.relevanceThoughts;
+        orderedRelevance = selected.orderedRelevance;
+      } else {
+        const blended = blendRecallContext({
+          exactFacts,
+          coreFacts,
+          relevantFacts,
+          relevantThoughts: index,
+          limit,
+          factId: (fact) => fact.id,
+        });
+        selectedExactFacts = blended.exactFacts;
+        selectedCoreFacts = blended.coreFacts;
+        relevanceFacts = blended.relevanceFacts;
+        relevanceIndex = blended.relevanceThoughts;
+      }
 
       type Thought = {
         _id: string;
@@ -858,45 +952,84 @@ export function createMcpServer(convexAuthToken: string) {
         memoryKind: "fact" as const,
         source: "relevance" as const,
       }));
-      const relevanceContext = relevanceIndex.flatMap((row) => {
+      const formatRelevanceThought = (row: IndexRow, scoreOverride?: number) => {
         const thought = thoughtById.get(row._id);
-        if (!thought) return [];
-        return [
-          {
-            id: thought._id,
-            citation: `thought:${thought._id}`,
-            content: thought.content,
-            metadata: thought.metadata,
-            memoryKind: "thought" as const,
-            source: "relevance" as const,
-            score: row.score,
-            memoryStatus: thought.memoryStatus,
-            isCore: thought.isCore ?? false,
-            validFrom:
-              thought.validFrom !== undefined
-                ? new Date(thought.validFrom).toISOString()
-                : undefined,
-            validTo:
-              thought.validTo !== undefined
-                ? new Date(thought.validTo).toISOString()
-                : undefined,
-            supersededAt:
-              thought.supersededAt !== undefined
-                ? new Date(thought.supersededAt).toISOString()
-                : undefined,
-            supersededBy: thought.supersededBy,
-            supersedes: thought.supersedes,
-            changeReason: thought.changeReason,
-            createdAt: new Date(thought.createdAt).toISOString(),
-          },
-        ];
-      });
-      const context = [
-        ...exactFactContext,
-        ...coreFactContext,
-        ...relevanceFactContext,
-        ...relevanceContext,
-      ];
+        if (!thought) return null;
+        return {
+          id: thought._id,
+          citation: `thought:${thought._id}`,
+          content: thought.content,
+          metadata: thought.metadata,
+          memoryKind: "thought" as const,
+          source: "relevance" as const,
+          score: scoreOverride ?? row.score,
+          memoryStatus: thought.memoryStatus,
+          isCore: thought.isCore ?? false,
+          validFrom:
+            thought.validFrom !== undefined
+              ? new Date(thought.validFrom).toISOString()
+              : undefined,
+          validTo:
+            thought.validTo !== undefined
+              ? new Date(thought.validTo).toISOString()
+              : undefined,
+          supersededAt:
+            thought.supersededAt !== undefined
+              ? new Date(thought.supersededAt).toISOString()
+              : undefined,
+          supersededBy: thought.supersededBy,
+          supersedes: thought.supersedes,
+          changeReason: thought.changeReason,
+          createdAt: new Date(thought.createdAt).toISOString(),
+        };
+      };
+      type FormattedRelevanceThought = NonNullable<
+        ReturnType<typeof formatRelevanceThought>
+      >;
+      type FormattedRelevanceFact = ReturnType<typeof formatFactForMcp> & {
+        memoryKind: "fact";
+        source: "relevance";
+        score?: number;
+      };
+      type FormattedContextItem =
+        | (typeof exactFactContext)[number]
+        | (typeof coreFactContext)[number]
+        | FormattedRelevanceFact
+        | FormattedRelevanceThought;
+
+      const relevanceContext: FormattedRelevanceThought[] =
+        relevanceIndex.flatMap((row) => {
+          const formatted = formatRelevanceThought(row);
+          return formatted ? [formatted] : [];
+        });
+      const context: FormattedContextItem[] =
+        orderedRelevance !== null
+          ? [
+              ...exactFactContext,
+              ...orderedRelevance.flatMap((entry): FormattedContextItem[] => {
+                if (entry.kind === "fact") {
+                  return [
+                    {
+                      ...formatFactForMcp(entry.item),
+                      memoryKind: "fact" as const,
+                      source: "relevance" as const,
+                      score: entry.score,
+                    },
+                  ];
+                }
+                const formatted = formatRelevanceThought(
+                  entry.item,
+                  entry.score,
+                );
+                return formatted ? [formatted] : [];
+              }),
+            ]
+          : [
+              ...exactFactContext,
+              ...coreFactContext,
+              ...relevanceFactContext,
+              ...relevanceContext,
+            ];
 
       // What the window does not say, computed from the window the blend
       // selected — before any trimming, so a memory cut to fit is still
