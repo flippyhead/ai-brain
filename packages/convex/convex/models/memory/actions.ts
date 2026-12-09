@@ -246,6 +246,22 @@ export const remember = internalAction({
           },
         );
 
+        if (
+          result.disposition === "duplicate" &&
+          result.thoughtId &&
+          (plan.domains.length > 0 || plan.reviewAt !== undefined)
+        ) {
+          await ctx.runMutation(
+            internal.models.memory.private.patchThoughtClassification,
+            {
+              userId: args.userId,
+              thoughtId: result.thoughtId,
+              ...(plan.domains.length > 0 ? { domains: plan.domains } : {}),
+              ...(plan.reviewAt !== undefined ? { reviewAt: plan.reviewAt } : {}),
+            },
+          );
+        }
+
         let links: RememberOutcomeItem["links"] = [];
         if (
           result.thoughtId &&

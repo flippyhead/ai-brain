@@ -38,6 +38,8 @@ export const EXPORT_COLLECTIONS = [
   "listItems",
   "reports",
   "insights",
+  "memorySettings",
+  "thoughtLinks",
 ] as const;
 
 export type ExportCollection = (typeof EXPORT_COLLECTIONS)[number] & TableNames;

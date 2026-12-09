@@ -1867,4 +1867,118 @@ describe("MCP memory quality contract", () => {
       await server.close();
     }
   });
+
+  test("reserves reranker capacity for linked thoughts and applies dueLast in fallback blend", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 11, 9, 12) });
+    const facts = Array.from({ length: 10 }, (_, i) => ({
+      id: `fact-${i}`,
+      statement: `Beacon — attr_${i}: val_${i}.`,
+      subject: {
+        id: "ent-beacon",
+        key: "project:beacon",
+        kind: "project",
+        name: "Beacon",
+        aliases: [],
+      },
+      predicate: `attr_${i}`,
+      value: { type: "text", value: `val_${i}` },
+      sourceType: "user_stated" as const,
+      confidence: 1,
+      isCore: false,
+      status: "current" as const,
+      // Make fact-0 overdue so fallback dueLast moves it behind fresh thoughts
+      reviewAt: i === 0 ? Date.UTC(2026, 9, 1) : Date.UTC(2027, 3, 1),
+      createdAt: Date.UTC(2026, 10, 1),
+    }));
+    const searchThoughts = Array.from({ length: 15 }, (_, i) => ({
+      _id: `search-thought-${i}`,
+      summary: `Search thought ${i}`,
+      snippet: `Search body ${i}`,
+      type: "reference",
+      topics: ["Beacon"],
+      score: 0.05 - i * 0.001,
+      createdAt: Date.UTC(2026, 11, 1),
+      memoryStatus: "current" as const,
+      reviewAt: Date.UTC(2027, 3, 1),
+    }));
+    const linkedThought = {
+      _id: "linked-thought-0",
+      summary: "Linked Beacon decision",
+      snippet: "Linked decision body",
+      type: "decision",
+      topics: ["Beacon"],
+      score: 0.05,
+      createdAt: Date.UTC(2026, 11, 5),
+      memoryStatus: "current" as const,
+      reviewAt: Date.UTC(2027, 3, 1),
+    };
+
+    convexMocks.query
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([linkedThought]);
+    convexMocks.action
+      .mockResolvedValueOnce(facts)
+      .mockResolvedValueOnce(searchThoughts)
+      // Fallback: reranker unavailable
+      .mockResolvedValueOnce({ applied: false, results: [] })
+      // Hydration for fallback thoughts
+      .mockResolvedValueOnce(
+        searchThoughts.slice(0, 4).map((t) => ({
+          _id: t._id,
+          content: t.snippet,
+          metadata: {
+            type: t.type,
+            topics: t.topics,
+            people: [],
+            actionItems: [],
+            summary: t.summary,
+          },
+          createdAt: t.createdAt,
+          memoryStatus: "current",
+          reviewAt: t.reviewAt,
+        })),
+      );
+
+    const server = createMcpServer("test-convex-auth-token");
+    const client = new Client({ name: "memory-quality-test", version: "1" });
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair();
+
+    try {
+      await Promise.all([
+        server.connect(serverTransport),
+        client.connect(clientTransport),
+      ]);
+      const result = await client.callTool({
+        name: "recall_context",
+        arguments: { query: "What is happening with Beacon?", limit: 5 },
+      });
+
+      // Linked thought must be inside the 25-candidate reranker payload
+      const rerankArgs = convexMocks.action.mock.calls[2]?.[1] as {
+        candidates: Array<{ id: string }>;
+      };
+      expect(rerankArgs.candidates).toHaveLength(25);
+      expect(rerankArgs.candidates.map((c) => c.id)).toContain(
+        "linked-thought-0",
+      );
+
+      // In fallback mode, overdue fact-0 sorts AFTER the 4 fresh thoughts
+      const rows = JSON.parse(
+        (result.content as Array<{ text: string }>)[0]!.text,
+      ) as Array<{ id: string; reviewDue?: boolean }>;
+      expect(rows.map((r) => r.id)).toEqual([
+        "search-thought-0",
+        "search-thought-1",
+        "search-thought-2",
+        "search-thought-3",
+        "fact-0",
+      ]);
+      expect(rows[4]!.reviewDue).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      await client.close();
+      await server.close();
+    }
+  });
 });

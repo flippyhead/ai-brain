@@ -83,6 +83,7 @@ export default defineSchema({
     "userId",
   ]),
   thoughtLinks: defineTable(thoughtLinkFields)
+    .index("by_userId", ["userId"])
     .index("by_userId_and_entityId", ["userId", "entityId"])
     .index("by_userId_and_thoughtId", ["userId", "thoughtId"]),
 });

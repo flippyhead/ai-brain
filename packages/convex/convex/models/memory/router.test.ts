@@ -287,6 +287,83 @@ describe("remember router pure pipeline", () => {
     });
   });
 
+  test("rejects invalid validity dates and reversed validity windows instead of stripping bounds", () => {
+    const ctx = baseContext();
+    const steps = verifyMemoryRoute(
+      {
+        items: [
+          {
+            kind: "fact",
+            domains: ["projects"],
+            reviewAt: null,
+            validFrom: "2026-12-31",
+            validTo: "2026-01-01",
+            subject: {
+              key: "project:horizon",
+              kind: "project",
+              name: "Horizon",
+              aliases: [],
+            },
+            predicate: "status",
+            value: {
+              type: "text",
+              text: "active",
+              date: null,
+              number: null,
+              unit: null,
+              boolean: null,
+              entity: null,
+            },
+            cardinality: "single",
+            changeKind: null,
+            changeReason: null,
+            thoughtContent: null,
+            thoughtType: null,
+            linkedEntities: [],
+            question: null,
+            reason: null,
+            citedId: null,
+          },
+          {
+            kind: "thought",
+            domains: ["projects"],
+            reviewAt: null,
+            validFrom: "not-a-date",
+            validTo: null,
+            subject: null,
+            predicate: null,
+            value: null,
+            cardinality: null,
+            changeKind: null,
+            changeReason: null,
+            thoughtContent: "Horizon temporary sprint.",
+            thoughtType: "decision",
+            linkedEntities: [],
+            question: null,
+            reason: null,
+            citedId: null,
+          },
+        ],
+      },
+      ctx,
+    );
+
+    expect(steps).not.toBeNull();
+    expect(steps![0]).toMatchObject({
+      status: "outcome",
+      outcome: {
+        disposition: "needs_confirmation",
+        reason: "validFrom must be earlier than validTo",
+      },
+    });
+    expect(steps![1]).toMatchObject({
+      status: "outcome",
+      outcome: {
+        disposition: "needs_confirmation",
+      },
+    });
+  });
+
   test("builds a clean plain summary sentence", () => {
     expect(
       buildRememberSummary([
@@ -512,6 +589,22 @@ describe("convex integration: editable domains, remember router, thoughtLinks, d
       domains: ["family"],
     });
     expect(factFilteredOut).toEqual([]);
+
+    // Account backup exports both memorySettings and thoughtLinks
+    await authed.mutation(api.models.memory.mcpActions.manageDomains, {
+      action: "add",
+      domains: ["aviation"],
+    });
+    const exportedSettings = await t.query(
+      internal.models.export.private.collectionPage,
+      { userId, collection: "memorySettings" },
+    );
+    expect(exportedSettings.rows).toHaveLength(1);
+    const exportedLinks = await t.query(
+      internal.models.export.private.collectionPage,
+      { userId, collection: "thoughtLinks" },
+    );
+    expect(exportedLinks.rows).toHaveLength(1);
 
     // Forgetting the thought cleans up its thoughtLinks
     const thoughtId = outcome.items[1]!.id!;

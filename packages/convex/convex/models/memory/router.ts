@@ -537,13 +537,30 @@ export type VerifiedRouteStep =
   | { status: "apply"; plan: VerifiedFactPlan | VerifiedThoughtPlan }
   | { status: "outcome"; outcome: RememberOutcomeItem };
 
-function parseOptionalIsoStartMs(value: unknown): number | undefined {
-  if (typeof value !== "string" || !value.trim()) return undefined;
+function parseOptionalValidityDate(
+  value: unknown,
+  label: "validFrom" | "validTo",
+): { ok: true; ms: number | undefined } | { ok: false; reason: string } {
+  if (value === null || value === undefined) {
+    return { ok: true, ms: undefined };
+  }
+  if (typeof value !== "string" || !value.trim()) {
+    return {
+      ok: false,
+      reason: `${label} must be a valid YYYY-MM-DD date`,
+    };
+  }
   try {
     const iso = normalizeIsoDate(value);
-    return Date.parse(`${iso}T00:00:00Z`);
-  } catch {
-    return undefined;
+    return { ok: true, ms: Date.parse(`${iso}T00:00:00Z`) };
+  } catch (error) {
+    return {
+      ok: false,
+      reason:
+        error instanceof Error
+          ? `${label}: ${error.message}`
+          : `${label} must be a valid YYYY-MM-DD date`,
+    };
   }
 }
 
@@ -757,10 +774,47 @@ export function verifyMemoryRoute(
     }
 
     const reviewAtMs = futureReviewAt(item.reviewAt, context.now) ?? undefined;
-    const validFrom = parseOptionalIsoStartMs(item.validFrom);
-    const validTo = parseOptionalIsoStartMs(item.validTo);
-    const validWindowOk =
-      validFrom === undefined || validTo === undefined || validFrom < validTo;
+    const validFromParsed = parseOptionalValidityDate(
+      item.validFrom,
+      "validFrom",
+    );
+    const validToParsed = parseOptionalValidityDate(item.validTo, "validTo");
+    if (!validFromParsed.ok || !validToParsed.ok) {
+      steps.push({
+        status: "outcome",
+        outcome: {
+          kind,
+          disposition: "needs_confirmation",
+          domains: domainCheck.domains,
+          links: [],
+          reason: !validFromParsed.ok
+            ? validFromParsed.reason
+            : !validToParsed.ok
+              ? validToParsed.reason
+              : "Invalid validity date",
+        },
+      });
+      continue;
+    }
+    const validFrom = validFromParsed.ms;
+    const validTo = validToParsed.ms;
+    if (
+      validFrom !== undefined &&
+      validTo !== undefined &&
+      validFrom >= validTo
+    ) {
+      steps.push({
+        status: "outcome",
+        outcome: {
+          kind,
+          disposition: "needs_confirmation",
+          domains: domainCheck.domains,
+          links: [],
+          reason: "validFrom must be earlier than validTo",
+        },
+      });
+      continue;
+    }
 
     if (kind === "fact") {
       if (context.sourceType === "assistant_commitment") {
@@ -881,7 +935,8 @@ export function verifyMemoryRoute(
           cardinality,
           changeKind,
           changeReason,
-          ...(validWindowOk ? { validFrom, validTo } : {}),
+          validFrom,
+          validTo,
           domains: domainCheck.domains,
           reviewAt: reviewAtMs,
           newPredicate: !inCatalog && !inUse,
@@ -960,7 +1015,8 @@ export function verifyMemoryRoute(
         kind: "thought",
         content: normalizedContent,
         suggestedType,
-        ...(validWindowOk ? { validFrom, validTo } : {}),
+        validFrom,
+        validTo,
         domains: domainCheck.domains,
         reviewAt: reviewAtMs,
         linkedEntities,

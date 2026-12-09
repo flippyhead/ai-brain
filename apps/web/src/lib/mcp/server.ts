@@ -993,17 +993,31 @@ export function createMcpServer(convexAuthToken: string) {
         0,
         limit - Math.min(exactFacts.length, exactLimit),
       );
+      // Reserve Stage-2 capacity for entity-linked thoughts ahead of search tail
+      // hits so linked memories are never truncated at RERANK_MAX_CANDIDATES (25)
+      // when both search pools are full.
+      const rerankFactCandidates = relevantFacts
+        .filter((fact) => !pinnedExactIds.has(fact.id))
+        .slice(0, RERANK_FACT_CANDIDATE_POOL);
+      const rerankThoughtCandidates: IndexRow[] = [];
+      const seenRerankThoughtIds = new Set<string>();
+      for (const row of [...linkedThoughts, ...searchIndex]) {
+        if (rerankThoughtCandidates.length >= RERANK_THOUGHT_CANDIDATE_POOL) {
+          break;
+        }
+        if (seenRerankThoughtIds.has(row._id)) continue;
+        seenRerankThoughtIds.add(row._id);
+        rerankThoughtCandidates.push(row);
+      }
       const rerankInput = [
-        ...relevantFacts
-          .filter((fact) => !pinnedExactIds.has(fact.id))
-          .map((fact) =>
-            buildFactRerankCandidate({
-              id: fact.id,
-              statement: fact.statement,
-              createdAt: fact.createdAt,
-            }),
-          ),
-        ...index.map((row) =>
+        ...rerankFactCandidates.map((fact) =>
+          buildFactRerankCandidate({
+            id: fact.id,
+            statement: fact.statement,
+            createdAt: fact.createdAt,
+          }),
+        ),
+        ...rerankThoughtCandidates.map((row) =>
           buildThoughtRerankCandidate({
             id: row._id,
             type: row.type,
@@ -1219,10 +1233,11 @@ export function createMcpServer(convexAuthToken: string) {
               );
               return formatted ? [formatted] : [];
             })
-          : [
-              ...relevanceFactContext,
-              ...relevanceContext,
-            ];
+          : sortDueLast(
+              [...relevanceFactContext, ...relevanceContext],
+              (item) => ("reviewDue" in item && item.reviewDue ? 0 : undefined),
+              now,
+            );
       const context: FormattedContextItem[] =
         orderedRelevance !== null
           ? [...exactFactContext, ...orderedRelevanceFormatted]
