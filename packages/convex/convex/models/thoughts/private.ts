@@ -15,6 +15,7 @@ import {
   thoughtMetadata,
   thoughtType,
 } from "./validators";
+import { matchesDomainFilter, normalizeDomainFilter } from "../memory/domains";
 
 export const getById = internalQuery({
   args: { id: v.id("thoughts") },
@@ -104,6 +105,8 @@ export const insertOne = internalMutation({
     observedAt: v.optional(v.number()),
     batchId: v.optional(v.string()),
     confidence: v.optional(v.number()),
+    domains: v.optional(v.array(v.string())),
+    reviewAt: v.optional(v.number()),
   },
   returns: v.id("thoughts"),
   handler: async (ctx, args) => {
@@ -130,6 +133,8 @@ export const transitionMemory = internalMutation({
     observedAt: v.optional(v.number()),
     batchId: v.optional(v.string()),
     confidence: v.optional(v.number()),
+    domains: v.optional(v.array(v.string())),
+    reviewAt: v.optional(v.number()),
   },
   returns: v.id("thoughts"),
   handler: async (ctx, args) => {
@@ -149,6 +154,8 @@ export const transitionMemory = internalMutation({
         observedAt: args.observedAt,
         batchId: args.batchId,
         confidence: args.confidence,
+        domains: args.domains,
+        reviewAt: args.reviewAt,
       },
       args.previousIds,
       args.previousStatus,
@@ -203,6 +210,7 @@ export const searchByText = internalQuery({
     limit: v.optional(v.number()),
     includeHistorical: v.optional(v.boolean()),
     activeAt: v.number(),
+    domains: v.optional(v.array(v.string())),
   },
   returns: v.array(
     v.object({
@@ -217,6 +225,8 @@ export const searchByText = internalQuery({
   ),
   handler: async (ctx, args) => {
     const limit = args.limit ?? 50;
+    const domainFilter = normalizeDomainFilter(args.domains);
+    const takeLimit = domainFilter ? Math.min(limit * 4, 200) : limit;
     const results = await ctx.db
       .query("thoughts")
       .withSearchIndex("by_content", (q) => {
@@ -226,12 +236,15 @@ export const searchByText = internalQuery({
       .filter((q) =>
         memoryRetrievabilityFilter(q, args.includeHistorical, args.activeAt),
       )
-      .take(limit);
+      .take(takeLimit);
 
-    return results.map(
-      ({ embedding: _embedding, embeddingModel: _embeddingModel, ...rest }) =>
-        rest,
-    );
+    return results
+      .filter((doc) => matchesDomainFilter(doc.domains, domainFilter))
+      .slice(0, limit)
+      .map(
+        ({ embedding: _embedding, embeddingModel: _embeddingModel, ...rest }) =>
+          rest,
+      );
   },
 });
 

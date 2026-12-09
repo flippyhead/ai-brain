@@ -1,4 +1,6 @@
 export const MCP_TOOL_NAMES = {
+  remember: "remember",
+  manageDomains: "manage_domains",
   searchFacts: "search_facts",
   rememberFact: "remember_fact",
   searchThoughts: "search_thoughts",

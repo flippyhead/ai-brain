@@ -48,6 +48,8 @@ export const rememberFactArgs = {
   cardinality: v.optional(v.union(v.literal("single"), v.literal("multiple"))),
   changeKind: v.optional(v.union(v.literal("changed"), v.literal("corrected"))),
   changeReason: v.optional(v.string()),
+  domains: v.optional(v.array(v.string())),
+  reviewAt: v.optional(v.number()),
 };
 
 export const factOperation = v.union(
@@ -120,5 +122,7 @@ export const factFields = {
   supersededBy: v.optional(v.id("facts")),
   supersedes: v.optional(v.array(v.id("facts"))),
   changeReason: v.optional(v.string()),
+  domains: v.optional(v.array(v.string())),
+  reviewAt: v.optional(v.number()),
   updatedAt: v.optional(v.number()),
 };

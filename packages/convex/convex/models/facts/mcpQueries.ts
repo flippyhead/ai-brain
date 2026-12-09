@@ -9,6 +9,7 @@ export const search = query({
     query: v.string(),
     limit: v.optional(v.number()),
     includeHistorical: v.optional(v.boolean()),
+    domains: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
     const userId = await requireMcpUserId(ctx);
@@ -24,6 +25,7 @@ export const recallExact = query({
   args: {
     query: v.string(),
     limit: v.optional(v.number()),
+    domains: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
     const userId = await requireMcpUserId(ctx);

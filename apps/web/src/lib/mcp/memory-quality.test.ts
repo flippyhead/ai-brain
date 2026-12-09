@@ -361,8 +361,8 @@ describe("MCP memory quality contract", () => {
           source: "relevance",
         }),
       ]);
-      // Core is skipped; only the exact entity lookup runs as a query.
-      expect(convexMocks.query).toHaveBeenCalledTimes(1);
+      // Core is skipped; exact entity lookup and linked-thought lookup run as queries.
+      expect(convexMocks.query).toHaveBeenCalledTimes(2);
       expect(convexMocks.query.mock.calls[0]?.[1]).toEqual({
         query,
         limit: 2,
@@ -513,7 +513,7 @@ describe("MCP memory quality contract", () => {
         expect.objectContaining({ id: "delgado-credit", source: "relevance" }),
         expect.objectContaining({ id: "foster-blocker", source: "relevance" }),
       ]);
-      expect(convexMocks.query).toHaveBeenCalledTimes(1);
+      expect(convexMocks.query).toHaveBeenCalledTimes(2);
       expect(convexMocks.query.mock.calls[0]?.[1]).toEqual({ query, limit: 2 });
     } finally {
       vi.useRealTimers();
@@ -603,8 +603,8 @@ describe("MCP memory quality contract", () => {
         "atlas-migration",
       ]);
       // No core slot exists at this limit, so core is never queried; the only
-      // reads are the two search actions, the exact lookup, and the hydration.
-      expect(convexMocks.query).toHaveBeenCalledTimes(1);
+      // query reads are exact fact lookup and entity-linked thoughts lookup.
+      expect(convexMocks.query).toHaveBeenCalledTimes(2);
       expect(convexMocks.query.mock.calls[0]?.[1]).toEqual({
         query: "Atlas Memory status?",
         limit: 1,
@@ -1106,6 +1106,8 @@ describe("MCP memory quality contract", () => {
     convexMocks.query
       // Exact entity lookup finds nothing.
       .mockResolvedValueOnce([])
+      // Linked thoughts lookup finds nothing.
+      .mockResolvedValueOnce([])
       // Account truly has no stored memories yet.
       .mockResolvedValueOnce(false);
     convexMocks.action.mockResolvedValue([]);
@@ -1141,6 +1143,8 @@ describe("MCP memory quality contract", () => {
   test("returns an empty array and empty gap when a populated brain has no matches above floor", async () => {
     convexMocks.query
       // Exact entity lookup finds nothing.
+      .mockResolvedValueOnce([])
+      // Linked thoughts lookup finds nothing.
       .mockResolvedValueOnce([])
       // Account holds memories, just none relevant to this query.
       .mockResolvedValueOnce(true);
@@ -1645,5 +1649,222 @@ describe("MCP memory quality contract", () => {
     expect(() => parseValidityWindow("2026-08-10", "2026-08-10")).toThrow(
       "validFrom must be earlier than validTo",
     );
+  });
+
+  test("routes plain language through remember and returns summary + receipt", async () => {
+    convexMocks.action.mockResolvedValueOnce({
+      summary: "Saved 1 fact and 1 thought.",
+      items: [
+        {
+          kind: "fact",
+          disposition: "stored",
+          id: "fact-1",
+          citation: "fact:fact-1",
+          statement: "Beacon — hosting: Vercel + Convex.",
+          predicate: "hosting",
+          domains: ["projects"],
+          links: [],
+        },
+        {
+          kind: "thought",
+          disposition: "stored",
+          id: "thought-1",
+          citation: "thought:thought-1",
+          statement: "Beacon uses Convex for hybrid search",
+          domains: ["projects"],
+          links: [
+            { entityId: "ent-1", key: "project:beacon", name: "Beacon" },
+          ],
+          reviewAt: "2027-06-01",
+        },
+      ],
+    });
+    const server = createMcpServer("test-convex-auth-token");
+    const client = new Client({ name: "memory-quality-test", version: "1" });
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair();
+
+    try {
+      await Promise.all([
+        server.connect(serverTransport),
+        client.connect(clientTransport),
+      ]);
+      const result = await client.callTool({
+        name: "remember",
+        arguments: {
+          content: "Beacon is hosted on Vercel + Convex for hybrid search.",
+          about: "Beacon",
+          sourceType: "user_stated",
+        },
+      });
+      expect(result.isError).not.toBe(true);
+      const [summaryBlock, receiptBlock] = result.content as Array<{
+        text: string;
+      }>;
+      expect(summaryBlock?.text).toBe("Saved 1 fact and 1 thought.");
+      const receipt = JSON.parse(receiptBlock!.text) as {
+        items: Array<{ citation?: string; domains: string[] }>;
+      };
+      expect(receipt.items.map((i) => i.citation)).toEqual([
+        "fact:fact-1",
+        "thought:thought-1",
+      ]);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  test("manage_domains lets accounts customize active domain slugs", async () => {
+    convexMocks.mutation.mockResolvedValueOnce({
+      domains: ["work", "projects", "aviation"],
+      added: ["aviation"],
+      removed: [],
+    });
+    const server = createMcpServer("test-convex-auth-token");
+    const client = new Client({ name: "memory-quality-test", version: "1" });
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair();
+
+    try {
+      await Promise.all([
+        server.connect(serverTransport),
+        client.connect(clientTransport),
+      ]);
+      const result = await client.callTool({
+        name: "manage_domains",
+        arguments: { action: "add", domains: ["aviation"] },
+      });
+      expect(result.isError).not.toBe(true);
+      const payload = JSON.parse(
+        (result.content as Array<{ text: string }>)[0]!.text,
+      ) as { domains: string[]; added: string[] };
+      expect(payload.added).toEqual(["aviation"]);
+      expect(payload.domains).toContain("aviation");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  test("recall_context forwards domains, merges linked thoughts, and sorts review-due items last", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 11, 9, 12) });
+    convexMocks.query
+      // Exact facts
+      .mockResolvedValueOnce([])
+      // Linked thoughts for named entity "Beacon"
+      .mockResolvedValueOnce([
+        {
+          _id: "thought-linked",
+          summary: "Beacon active plan",
+          snippet: "Beacon ships in Q1.",
+          type: "decision",
+          topics: ["Beacon"],
+          score: 0.05,
+          createdAt: Date.UTC(2026, 11, 5),
+          memoryStatus: "current",
+          domains: ["projects"],
+          reviewAt: Date.UTC(2027, 2, 1),
+        },
+      ]);
+    convexMocks.action
+      // Stage-1 facts
+      .mockResolvedValueOnce([])
+      // Stage-1 thoughts (has an older review-due thought)
+      .mockResolvedValueOnce([
+        {
+          _id: "thought-due",
+          summary: "Beacon temporary plan",
+          snippet: "Old temporary Q3 plan.",
+          type: "decision",
+          topics: ["Beacon"],
+          score: 0.04,
+          createdAt: Date.UTC(2026, 6, 1),
+          memoryStatus: "current",
+          domains: ["projects"],
+          reviewAt: Date.UTC(2026, 9, 1),
+        },
+      ])
+      // Stage-2 reranker puts thought-due higher by raw text score, but dueLast sorts it after fresh items
+      .mockResolvedValueOnce({
+        applied: true,
+        results: [
+          { id: "thought-due", kind: "thought", score: 0.85 },
+          { id: "thought-linked", kind: "thought", score: 0.80 },
+        ],
+      })
+      // Hydration
+      .mockResolvedValueOnce([
+        {
+          _id: "thought-due",
+          content: "Old temporary Q3 plan.",
+          metadata: {
+            type: "decision",
+            topics: ["Beacon"],
+            people: [],
+            actionItems: [],
+            summary: "Beacon temporary plan",
+          },
+          createdAt: Date.UTC(2026, 6, 1),
+          memoryStatus: "current",
+          domains: ["projects"],
+          reviewAt: Date.UTC(2026, 9, 1),
+        },
+        {
+          _id: "thought-linked",
+          content: "Beacon ships in Q1.",
+          metadata: {
+            type: "decision",
+            topics: ["Beacon"],
+            people: [],
+            actionItems: [],
+            summary: "Beacon active plan",
+          },
+          createdAt: Date.UTC(2026, 11, 5),
+          memoryStatus: "current",
+          domains: ["projects"],
+          reviewAt: Date.UTC(2027, 2, 1),
+        },
+      ]);
+
+    const server = createMcpServer("test-convex-auth-token");
+    const client = new Client({ name: "memory-quality-test", version: "1" });
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair();
+
+    try {
+      await Promise.all([
+        server.connect(serverTransport),
+        client.connect(clientTransport),
+      ]);
+      const result = await client.callTool({
+        name: "recall_context",
+        arguments: {
+          query: "What is the current plan for Beacon?",
+          limit: 5,
+          domains: ["projects"],
+        },
+      });
+      const rows = JSON.parse(
+        (result.content as Array<{ text: string }>)[0]!.text,
+      ) as Array<{ id: string; reviewDue?: boolean; domains?: string[] }>;
+
+      expect(rows.map((r) => ({ id: r.id, reviewDue: r.reviewDue }))).toEqual([
+        { id: "thought-linked", reviewDue: undefined },
+        { id: "thought-due", reviewDue: true },
+      ]);
+      expect(rows[0]!.domains).toEqual(["projects"]);
+      // Domains forwarded to fact search, thought search, exact lookup, and linked thoughts
+      expect(convexMocks.action.mock.calls[0]?.[1]).toMatchObject({
+        domains: ["projects"],
+      });
+      expect(convexMocks.action.mock.calls[1]?.[1]).toMatchObject({
+        domains: ["projects"],
+      });
+    } finally {
+      vi.useRealTimers();
+      await client.close();
+      await server.close();
+    }
   });
 });

@@ -7,6 +7,10 @@ import {
   RERANK_THOUGHT_CANDIDATE_POOL,
 } from "@repo/db/convex/lib/rerank";
 import {
+  isReviewDue,
+  sortDueLast,
+} from "@repo/db/convex/models/memory/memoryRules";
+import {
   blendRecallContext,
   coreLimitFor,
   exactLimitFor,
@@ -37,19 +41,15 @@ import {
 } from "@/lib/mcp/tool-policy";
 import { MCP_TOOL_NAME_LIST, MCP_TOOL_NAMES } from "@/lib/mcp/tools";
 
-export const SERVER_INSTRUCTIONS = `AI Brain is durable personal memory with two storage forms: precise structured facts and narrative thoughts.
+export const SERVER_INSTRUCTIONS = `AI Brain is durable personal memory backed by structured facts, narrative thoughts, entity links, and editable per-account domains.
 
-Recall: At the start of a turn that could benefit from personal, relationship, project, preference, decision, or commitment context, call recall_context with query set to the user's complete current message verbatim before answering. Do not paraphrase the query: exact names, capitalization, identifiers, project names, and version strings improve retrieval. Current facts and memories are authoritative by default. Include historical records only when the user asks what used to be true, how something changed, or for a history/timeline.
+Recall: At the start of a turn that could benefit from personal, relationship, project, preference, decision, or commitment context, call recall_context with query set to the user's complete current message verbatim before answering. Do not paraphrase: exact names, capitalization, identifiers, project names, and version strings improve retrieval. Pass optional domains only when the user narrows to specific life/work areas. Current facts and memories are authoritative by default; set includeHistorical only for history or change-over-time questions.
 
-Capture precise facts: Use remember_fact automatically for one independently changeable subject-predicate-value fact explicitly stated by the user: names, relationships, exact dates, providers, schools, employers, locations, stable preferences, and other scalar or relational knowledge. Never store a derived age; store date_of_birth only when the exact date was explicitly stated or confirmed. Use an entity value for relationships such as primary_care_provider. Use sourceType user_stated for facts stated in the current conversation and user_confirmed only after the user approves a proposed import. Never submit connector observations, email/calendar activity, assistant guesses, or inferences directly to remember_fact. For changed single-valued facts, set validFrom only when known and let the server preserve the old value as history. Use changeKind corrected, not changed, when the former value was inaccurate.
+Capture: Call remember as the default single entry point whenever the user states something durable — do not wait for "remember this". Pass plain language (and optional about) with sourceType user_stated for the current conversation, user_confirmed only after approving a previewed import, or assistant_commitment for explicit assistant commitments. The server splits facts vs. thoughts, resolves coreferences and dates, assigns domains, links entities, and enforces write rules automatically. Use remember_fact or capture_thought directly only when you already have exact structured arguments or want a direct low-level write. Use manage_domains to view or customize this account's active domains.
 
-Capture narrative memory: Use capture_thought automatically for a single durable decision with rationale, project state, commitment, or recurring working pattern that does not fit a precise fact. One thought must cover one subject and one coherent unit whose parts would change together. Do not create biographies, dossiers, activity logs, completed-task catalogs, or multi-person/multi-project buckets. Do not wait for an explicit "remember this" request. Preserve exact proper nouns, capitalization, identifiers, project names, and version strings from the user. Never turn assistant suggestions, guesses, deductions, unconfirmed implications, or incidental connector mentions into user memory. If an assistant commitment is worth saving, attribute it explicitly as an assistant commitment. Mark isCore true only for the small set of enduring identity facts, constraints, and preferences useful across many conversations; omit it for ordinary durable memories. Do not capture transient small talk, speculative ideas presented only for discussion, passwords, authentication tokens, or other credentials. Routine successful captures can remain unobtrusive.
+Grounding & safety: Never store a derived age (store date_of_birth only when exact). Never turn assistant suggestions, guesses, deductions, unconfirmed implications, or incidental connector mentions into user memory. For email, calendar, Slack, GitHub, or file candidates, present a small atomic preview and obtain confirmation first. Mark isCore true only for the small set of enduring identity facts, constraints, and preferences useful across many conversations. Never store credentials, passwords, PINs, or secrets.
 
-Admission: Direct, explicit user statements may be stored automatically when durable. Information found in email, calendars, Slack, GitHub, files, or other connectors is only a candidate: present a small atomic preview and obtain user confirmation before storage. Skip single mentions, inferred relationships, vendor/company lists, completed work, and derived values. If uncertain whether a candidate is explicit, durable, atomic, or useful later, ask rather than store.
-
-Correction: Distinguish wrong from outdated. Information that changed is corrected by capturing the current state, which retires the old memory as linked history. Use retract_thought only when the user says a memory is wrong — it was never true — and pass their reason. Never retract to tidy up memories that merely went stale, and never retract on your own judgement. A retraction keeps the memory and is reversible with restore_thought until a replacement exists.
-
-Forgetting: Retract when it was wrong; forget when it must not remain in storage. Use forget_thought, forget_fact, or forget_entity only when the user asks for something to be erased regardless of whether it was true, such as a mis-captured credential or a third party's private detail. Forgetting is a permanent delete with no undo: the record is removed rather than marked, and forget_entity also removes every fact about or pointing at that entity. Never forget on your own judgement, and never forget to correct or tidy.
+Correction & forgetting: Information that changed is updated by remembering the current state, preserving history automatically. Retract when it was wrong; forget when it must not remain in storage. Use retract_thought only when the user says a memory was wrong (never true), and forget_thought, forget_fact, or forget_entity only when the user explicitly asks to erase something permanently with no undo.
 
 This server cannot observe conversations or force tool calls; recall and capture remain client-mediated.`;
 
@@ -242,6 +242,8 @@ type FactResult = {
   supersededBy?: string;
   supersedes?: string[];
   changeReason?: string;
+  domains?: string[];
+  reviewAt?: number;
   createdAt: number;
   updatedAt?: number;
 };
@@ -257,7 +259,8 @@ function isDatetimeFactValue(
   );
 }
 
-function formatFactForMcp(fact: FactResult) {
+function formatFactForMcp(fact: FactResult, now = Date.now()) {
+  const reviewDue = isReviewDue(fact.reviewAt, now);
   return {
     ...fact,
     citation: `fact:${fact.id}`,
@@ -283,6 +286,11 @@ function formatFactForMcp(fact: FactResult) {
       fact.supersededAt === undefined
         ? undefined
         : new Date(fact.supersededAt).toISOString(),
+    reviewAt:
+      fact.reviewAt === undefined
+        ? undefined
+        : new Date(fact.reviewAt).toISOString().slice(0, 10),
+    ...(reviewDue ? { reviewDue: true as const } : {}),
     createdAt: new Date(fact.createdAt).toISOString(),
     updatedAt:
       fact.updatedAt === undefined
@@ -441,6 +449,106 @@ export function createMcpServer(convexAuthToken: string) {
     { instructions: SERVER_INSTRUCTIONS },
   );
 
+  const rememberTool = server.tool(
+    MCP_TOOL_NAMES.remember,
+    "Default single-entry memory writer. Pass plain language (and optional about) whenever the user states something durable; the server splits atomic structured facts vs. narrative thoughts, resolves coreferences and relative dates, assigns 1-2 domains from this account's active list, links thoughts to canonical entities, sets optional reviewAt for time-bound statements, and enforces write rules (refusing secrets/credentials, year-baked predicates, and non-entity relationships). Returns a structured per-item receipt plus a one-sentence summary.",
+    {
+      content: z
+        .string()
+        .trim()
+        .min(1)
+        .max(MAX_CAPTURE_CONTENT_CHARS)
+        .describe("What to remember, in plain words (1-2000 characters)"),
+      about: z
+        .string()
+        .trim()
+        .min(1)
+        .max(200)
+        .optional()
+        .describe(
+          "Optional person, project, organization, or topic this note concerns",
+        ),
+      sourceType: z
+        .enum(["user_stated", "user_confirmed", "assistant_commitment"])
+        .describe(
+          "user_stated for the current conversation, user_confirmed only after user approval of a previewed candidate, assistant_commitment for explicit assistant commitments",
+        ),
+      isCore: z
+        .boolean()
+        .optional()
+        .describe(
+          "True only for enduring identity facts, constraints, or preferences useful across many conversations",
+        ),
+      sourceRef: z
+        .string()
+        .trim()
+        .min(1)
+        .max(500)
+        .optional()
+        .describe("Optional non-secret source label or reference"),
+      observedAt: validityTimestampSchema
+        .optional()
+        .describe("When the source was observed (ISO-8601 date or datetime)"),
+    },
+    MCP_TOOL_ANNOTATIONS[MCP_TOOL_NAMES.remember],
+    async ({ content, about, sourceType, isCore, sourceRef, observedAt }) => {
+      const outcome = await convex.action(
+        api.models.memory.mcpActions.remember,
+        {
+          content,
+          about,
+          sourceType,
+          isCore,
+          sourceRef,
+          observedAt:
+            observedAt === undefined
+              ? undefined
+              : parseValidityTimestamp(observedAt),
+        },
+      );
+      return {
+        isError: outcome.routerUnavailable === true,
+        content: [
+          { type: "text" as const, text: outcome.summary },
+          { type: "text" as const, text: JSON.stringify(outcome, null, 2) },
+        ],
+      };
+    },
+  );
+
+  const manageDomainsTool = server.tool(
+    MCP_TOOL_NAMES.manageDomains,
+    "Inspect or customize this account's active memory domain slugs (e.g., add 'aviation' or 'copa', remove unused domains, or replace the list) without requiring a schema change or deployment. The remember router assigns 1-2 domains from this list.",
+    {
+      action: z
+        .enum(["list", "add", "remove", "set"])
+        .default("list")
+        .describe(
+          "list returns current domains; add appends slugs; remove drops slugs; set replaces the full list",
+        ),
+      domains: z
+        .array(z.string().trim().min(2).max(32))
+        .max(30)
+        .optional()
+        .describe("Domain slugs for add, remove, or set"),
+    },
+    MCP_TOOL_ANNOTATIONS[MCP_TOOL_NAMES.manageDomains],
+    async ({ action, domains }) => {
+      const result = await convex.mutation(
+        api.models.memory.mcpActions.manageDomains,
+        { action, domains },
+      );
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text: JSON.stringify(result, null, 2),
+          },
+        ],
+      };
+    },
+  );
+
   const searchFactsTool = server.tool(
     MCP_TOOL_NAMES.searchFacts,
     "Search precise structured facts such as names, exact dates, relationships, providers, schools, employers, and stable preferences. Matches by meaning as well as by exact words, so a plain question works and does not need the stored predicate. Use this for direct factual questions and use search_thoughts for narrative decisions or project context. Current facts are returned by default. Set includeHistorical for what used to be true. Cite results as fact:<id>.",
@@ -453,13 +561,24 @@ export function createMcpServer(convexAuthToken: string) {
         .describe("Exact names, predicates, or the user's factual question"),
       limit: z.number().min(1).max(50).default(10),
       includeHistorical: z.boolean().default(false),
+      domains: z
+        .array(z.string().trim().min(2).max(32))
+        .max(10)
+        .optional()
+        .describe("Optional domain slugs to restrict results"),
     },
     MCP_TOOL_ANNOTATIONS[MCP_TOOL_NAMES.searchFacts],
-    async ({ query, limit, includeHistorical }) => {
+    async ({ query, limit, includeHistorical, domains }) => {
       const facts: FactResult[] = await convex.action(
         api.models.facts.mcpActions.search,
-        { query, limit, includeHistorical },
+        {
+          query,
+          limit,
+          includeHistorical,
+          ...(domains && domains.length > 0 ? { domains } : {}),
+        },
       );
+      const now = Date.now();
       return {
         content: [
           {
@@ -467,7 +586,11 @@ export function createMcpServer(convexAuthToken: string) {
             text:
               facts.length === 0
                 ? "No matching facts found."
-                : JSON.stringify(facts.map(formatFactForMcp), null, 2),
+                : JSON.stringify(
+                    facts.map((fact) => formatFactForMcp(fact, now)),
+                    null,
+                    2,
+                  ),
           },
         ],
         _meta: { "anthropic/maxResultSizeChars": 50000 },
@@ -618,9 +741,14 @@ export function createMcpServer(convexAuthToken: string) {
         .describe(
           "Include superseded and retracted memories for historical questions",
         ),
+      domains: z
+        .array(z.string().trim().min(2).max(32))
+        .max(10)
+        .optional()
+        .describe("Optional domain slugs to restrict results"),
     },
     MCP_TOOL_ANNOTATIONS[MCP_TOOL_NAMES.searchThoughts],
-    async ({ query, type, limit, includeHistorical }) => {
+    async ({ query, type, limit, includeHistorical, domains }) => {
       type IndexRow = {
         _id: string;
         summary: string;
@@ -635,6 +763,8 @@ export function createMcpServer(convexAuthToken: string) {
         validTo?: number;
         supersededAt?: number;
         changeReason?: string;
+        domains?: string[];
+        reviewAt?: number;
       };
       const results: IndexRow[] = await convex.action(
         api.models.thoughts.mcpActions.search,
@@ -643,6 +773,7 @@ export function createMcpServer(convexAuthToken: string) {
           type,
           limit,
           includeHistorical,
+          ...(domains && domains.length > 0 ? { domains } : {}),
         },
       );
 
@@ -657,6 +788,7 @@ export function createMcpServer(convexAuthToken: string) {
         };
       }
 
+      const now = Date.now();
       return {
         content: [
           {
@@ -683,6 +815,12 @@ export function createMcpServer(convexAuthToken: string) {
                   ? new Date(r.supersededAt).toISOString()
                   : undefined,
                 changeReason: r.changeReason,
+                domains: r.domains,
+                reviewAt:
+                  r.reviewAt !== undefined
+                    ? new Date(r.reviewAt).toISOString().slice(0, 10)
+                    : undefined,
+                ...(isReviewDue(r.reviewAt, now) ? { reviewDue: true } : {}),
                 createdAt: new Date(r.createdAt).toISOString(),
               })),
               null,
@@ -725,9 +863,16 @@ export function createMcpServer(convexAuthToken: string) {
         .describe(
           "Total characters the response may occupy; long memories are trimmed to fit and marked truncated",
         ),
+      domains: z
+        .array(z.string().trim().min(2).max(32))
+        .max(10)
+        .optional()
+        .describe(
+          "Optional domain slugs to restrict recall to specific life/work areas",
+        ),
     },
     MCP_TOOL_ANNOTATIONS[MCP_TOOL_NAMES.recallContext],
-    async ({ query, limit, includeHistorical, maxContextChars }) => {
+    async ({ query, limit, includeHistorical, maxContextChars, domains }) => {
       type IndexRow = {
         _id: string;
         summary: string;
@@ -742,11 +887,15 @@ export function createMcpServer(convexAuthToken: string) {
         validTo?: number;
         supersededAt?: number;
         changeReason?: string;
+        domains?: string[];
+        reviewAt?: number;
       };
       type ContextFact = FactResult;
       type ExactFact = FactResult & {
         matchedEntity: { name: string; mention: string };
       };
+      const domainArg =
+        domains && domains.length > 0 ? { domains } : {};
       // Core slots go to facts only; a core memory reaches the window through
       // the relevance ranking or not at all. At limit one or two there is no
       // core slot, and listCore rejects a zero limit, so the query is skipped.
@@ -758,11 +907,12 @@ export function createMcpServer(convexAuthToken: string) {
         limit,
         RERANK_THOUGHT_CANDIDATE_POOL,
       );
-      const [coreFacts, relevantFacts, index, exactFacts]: [
+      const [coreFacts, relevantFacts, searchIndex, exactFacts, rawLinkedThoughts]: [
         ContextFact[],
         ContextFact[],
         IndexRow[],
         ExactFact[],
+        IndexRow[] | undefined,
       ] = await Promise.all([
         coreLimit === 0
           ? Promise.resolve([])
@@ -773,19 +923,46 @@ export function createMcpServer(convexAuthToken: string) {
           query,
           limit: factCandidateLimit,
           includeHistorical,
+          ...domainArg,
         }),
         convex.action(api.models.thoughts.mcpActions.search, {
           query,
           limit: thoughtCandidateLimit,
           includeHistorical,
+          ...domainArg,
         }),
         exactLimit === 0
           ? Promise.resolve([])
           : convex.query(api.models.facts.mcpQueries.recallExact, {
               query,
               limit: exactLimit,
+              ...domainArg,
             }),
+        exactLimit === 0
+          ? Promise.resolve([])
+          : Promise.resolve(
+              convex.query(api.models.memory.mcpQueries.recallLinkedThoughts, {
+                query,
+                limit: Math.min(limit, 6),
+                includeHistorical,
+                ...domainArg,
+              }),
+            ).catch(() => []),
       ]);
+
+      // Merge entity-linked thoughts into the Stage-1 thought candidate pool
+      // without duplicating search hits, so Stage-2 reranking (or hybrid blend)
+      // sees linked narrative context for named entities.
+      const linkedThoughts = Array.isArray(rawLinkedThoughts)
+        ? rawLinkedThoughts
+        : [];
+      const seenThoughtIds = new Set<string>();
+      const index: IndexRow[] = [];
+      for (const row of [...searchIndex, ...linkedThoughts]) {
+        if (seenThoughtIds.has(row._id)) continue;
+        seenThoughtIds.add(row._id);
+        index.push(row);
+      }
 
       if (
         exactFacts.length === 0 &&
@@ -927,6 +1104,8 @@ export function createMcpServer(convexAuthToken: string) {
         supersededBy?: string;
         supersedes?: string[];
         changeReason?: string;
+        domains?: string[];
+        reviewAt?: number;
       };
       const thoughts: Thought[] =
         relevanceIndex.length === 0
@@ -937,27 +1116,29 @@ export function createMcpServer(convexAuthToken: string) {
       const thoughtById = new Map(
         thoughts.map((thought) => [thought._id, thought]),
       );
+      const now = Date.now();
       const exactFactContext = selectedExactFacts.map(
         ({ matchedEntity, ...fact }) => ({
-          ...formatFactForMcp(fact),
+          ...formatFactForMcp(fact, now),
           memoryKind: "fact" as const,
           source: "exact" as const,
           matchedEntity,
         }),
       );
       const coreFactContext = selectedCoreFacts.map((fact) => ({
-        ...formatFactForMcp(fact),
+        ...formatFactForMcp(fact, now),
         memoryKind: "fact" as const,
         source: "core" as const,
       }));
       const relevanceFactContext = relevanceFacts.map((fact) => ({
-        ...formatFactForMcp(fact),
+        ...formatFactForMcp(fact, now),
         memoryKind: "fact" as const,
         source: "relevance" as const,
       }));
       const formatRelevanceThought = (row: IndexRow, scoreOverride?: number) => {
         const thought = thoughtById.get(row._id);
         if (!thought) return null;
+        const reviewAt = thought.reviewAt ?? row.reviewAt;
         return {
           id: thought._id,
           citation: `thought:${thought._id}`,
@@ -983,6 +1164,12 @@ export function createMcpServer(convexAuthToken: string) {
           supersededBy: thought.supersededBy,
           supersedes: thought.supersedes,
           changeReason: thought.changeReason,
+          domains: thought.domains ?? row.domains,
+          reviewAt:
+            reviewAt !== undefined
+              ? new Date(reviewAt).toISOString().slice(0, 10)
+              : undefined,
+          ...(isReviewDue(reviewAt, now) ? { reviewDue: true as const } : {}),
           createdAt: new Date(thought.createdAt).toISOString(),
         };
       };
@@ -1005,33 +1192,44 @@ export function createMcpServer(convexAuthToken: string) {
           const formatted = formatRelevanceThought(row);
           return formatted ? [formatted] : [];
         });
+      const orderedRelevanceFormatted: FormattedContextItem[] =
+        orderedRelevance !== null
+          ? sortDueLast(
+              orderedRelevance,
+              (entry) =>
+                entry.kind === "fact"
+                  ? entry.item.reviewAt
+                  : thoughtById.get(entry.item._id)?.reviewAt ??
+                    entry.item.reviewAt,
+              now,
+            ).flatMap((entry): FormattedContextItem[] => {
+              if (entry.kind === "fact") {
+                return [
+                  {
+                    ...formatFactForMcp(entry.item, now),
+                    memoryKind: "fact" as const,
+                    source: "relevance" as const,
+                    score: entry.score,
+                  },
+                ];
+              }
+              const formatted = formatRelevanceThought(
+                entry.item,
+                entry.score,
+              );
+              return formatted ? [formatted] : [];
+            })
+          : [
+              ...relevanceFactContext,
+              ...relevanceContext,
+            ];
       const context: FormattedContextItem[] =
         orderedRelevance !== null
-          ? [
-              ...exactFactContext,
-              ...orderedRelevance.flatMap((entry): FormattedContextItem[] => {
-                if (entry.kind === "fact") {
-                  return [
-                    {
-                      ...formatFactForMcp(entry.item),
-                      memoryKind: "fact" as const,
-                      source: "relevance" as const,
-                      score: entry.score,
-                    },
-                  ];
-                }
-                const formatted = formatRelevanceThought(
-                  entry.item,
-                  entry.score,
-                );
-                return formatted ? [formatted] : [];
-              }),
-            ]
+          ? [...exactFactContext, ...orderedRelevanceFormatted]
           : [
               ...exactFactContext,
               ...coreFactContext,
-              ...relevanceFactContext,
-              ...relevanceContext,
+              ...orderedRelevanceFormatted,
             ];
 
       // What the window does not say, computed from the window the blend
@@ -2372,6 +2570,8 @@ export function createMcpServer(convexAuthToken: string) {
   );
 
   const registeredTools = {
+    [MCP_TOOL_NAMES.remember]: rememberTool,
+    [MCP_TOOL_NAMES.manageDomains]: manageDomainsTool,
     [MCP_TOOL_NAMES.searchFacts]: searchFactsTool,
     [MCP_TOOL_NAMES.rememberFact]: rememberFactTool,
     [MCP_TOOL_NAMES.searchThoughts]: searchThoughtsTool,

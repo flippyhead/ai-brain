@@ -51,12 +51,14 @@ export const searchByText = internalQuery({
     limit: v.optional(v.number()),
     includeHistorical: v.optional(v.boolean()),
     activeAt: v.number(),
+    domains: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
     return await searchFacts(ctx, args.userId, args.query, {
       limit: args.limit,
       includeHistorical: args.includeHistorical,
       activeAt: args.activeAt,
+      domains: args.domains,
     });
   },
 });
@@ -73,11 +75,13 @@ export const getRetrievableByIds = internalQuery({
     ids: v.array(v.id("facts")),
     includeHistorical: v.optional(v.boolean()),
     activeAt: v.number(),
+    domains: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
     return await getRetrievableFacts(ctx, args.userId, args.ids, {
       includeHistorical: args.includeHistorical,
       activeAt: args.activeAt,
+      domains: args.domains,
     });
   },
 });
@@ -133,10 +137,12 @@ export const recallExactByUser = internalQuery({
     userId: v.id("users"),
     query: v.string(),
     limit: v.optional(v.number()),
+    domains: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
     return await recallExactFacts(ctx, args.userId, args.query, {
       limit: args.limit,
+      domains: args.domains,
     });
   },
 });

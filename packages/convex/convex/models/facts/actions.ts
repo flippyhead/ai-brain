@@ -16,6 +16,8 @@ import {
   HYBRID_TEXT_RRF_WEIGHT,
 } from "../recallBlend";
 import { CURRENT_EMBEDDING_MODEL } from "../thoughts/helpers";
+import { normalizeDomainFilter } from "../memory/domains";
+import { sortDueLast } from "../memory/memoryRules";
 
 // Matches the pattern in thoughts/actions.ts: the generated API type collapses
 // under action-to-action recursion. Runtime behavior is unchanged.
@@ -137,10 +139,12 @@ export async function hybridSearchFacts(
     query: string;
     limit?: number;
     includeHistorical?: boolean;
+    domains?: readonly string[];
   },
 ): Promise<HydratedFact[]> {
   const { query, limit } = normalizeFactSearch(args.query, args.limit);
   const activeAt = Date.now();
+  const domainFilter = normalizeDomainFilter(args.domains);
 
   const [embedding, textHits]: [number[] | null, HydratedFact[]] =
     await Promise.all([
@@ -156,18 +160,22 @@ export async function hybridSearchFacts(
         limit: CANDIDATE_CAP,
         includeHistorical: args.includeHistorical,
         activeAt,
+        domains: domainFilter,
       }),
     ]);
 
   if (embedding === null) {
-    return textHits.slice(0, limit);
+    return sortDueLast(textHits.slice(0, limit), (row) => row.reviewAt, activeAt);
   }
 
   const vectorHits = await ctx.vectorSearch("facts", "by_embedding", {
     vector: embedding,
     // Current-only reads discard superseded and out-of-window candidates
     // after hydration, so they draw a deeper pool to keep the limit filled.
-    limit: args.includeHistorical ? CANDIDATE_CAP : CANDIDATE_CAP * 4,
+    limit:
+      args.includeHistorical && !domainFilter
+        ? CANDIDATE_CAP
+        : CANDIDATE_CAP * 4,
     filter: (q) => q.eq("userId", args.userId),
   });
 
@@ -185,6 +193,7 @@ export async function hybridSearchFacts(
           ids: qualifiedVectorHits.map((hit) => hit._id),
           includeHistorical: args.includeHistorical,
           activeAt,
+          domains: domainFilter,
         });
 
   const rowById = new Map<string, HydratedFact>();
@@ -211,11 +220,12 @@ export async function hybridSearchFacts(
     );
   });
 
-  return [...rrf.entries()]
+  const ranked = [...rrf.entries()]
     .sort((a, b) => b[1] - a[1])
     .slice(0, limit)
     .map(([id]) => rowById.get(id))
     .filter((row): row is HydratedFact => row !== undefined);
+  return sortDueLast(ranked, (row) => row.reviewAt, activeAt);
 }
 
 export type RecalledFact = {
