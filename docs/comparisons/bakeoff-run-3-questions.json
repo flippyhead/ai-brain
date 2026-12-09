@@ -1,0 +1,116 @@
+{
+  "run": 3,
+  "date": "2026-12-09",
+  "storeSnapshot": {
+    "currentThoughts": 945,
+    "totalThoughts": 1504,
+    "currentFacts": 143,
+    "totalFacts": 153,
+    "entities": 43
+  },
+  "stack": [
+    "PR #49: score-aware hybrid RRF (K=15, text weight 0.35), cosine floors (thoughts 0.30, facts 0.40), relevance-gated core facts",
+    "PR #50: text-embedding-3-large @ 1536 dims with contextual thought headers ([type] summary + Topics + People), 100% backfilled",
+    "PR #51: Voyage rerank-2.5 Stage-2 joint cross-encoder reranker (10 facts + 15 thoughts pool, floor 0.25)",
+    "PR #52: unified remember router, editable per-account domains, reviewAt dueLast, thoughtLinks"
+  ],
+  "privacyNote": "Contains only question wording and opaque Convex citation IDs pinned before retrieval ran. No private memory contents appear in this file.",
+  "questions": [
+    {
+      "id": 1,
+      "shape": "exact",
+      "limit": 5,
+      "query": "What is the operating status of Community Brands?",
+      "expectedCitations": ["fact:m175r9jghd22yxpzh18q2jvpj18cxk09"]
+    },
+    {
+      "id": 2,
+      "shape": "exact",
+      "limit": 5,
+      "query": "How does Peter review which AI model each project should be on?",
+      "expectedCitations": ["fact:m1723rt8k8d9889q6ax6gvqng18dgeb2"]
+    },
+    {
+      "id": 3,
+      "shape": "semantic",
+      "limit": 5,
+      "query": "Roughly how much are we spending every month to run the pilot association's web suite compared to the legacy vendor?",
+      "expectedCitations": ["thought:k17e9krndyvz6fpn5dbc6r68458dq4gr"]
+    },
+    {
+      "id": 4,
+      "shape": "semantic",
+      "limit": 5,
+      "query": "Where should we put a million-plus-row vector index so database storage bills don't blow up?",
+      "expectedCitations": ["thought:k17450xv4wcn508eg185zy7eq18ksr8t"]
+    },
+    {
+      "id": 5,
+      "shape": "open_loops",
+      "limit": 5,
+      "query": "What security items are still open on COPA Passport?",
+      "expectedCitations": [
+        "thought:k17dk49a5y4cc516ywreydyma58krc3j",
+        "thought:k174awj07vds49kteynjwj3dmh8krqhh"
+      ]
+    },
+    {
+      "id": 6,
+      "shape": "open_loops",
+      "limit": 5,
+      "query": "What is still pending to finish the Gmail backup?",
+      "expectedCitations": ["thought:k17ay5rvf15rsdbr47vf5s4qk98ksvkn"]
+    },
+    {
+      "id": 7,
+      "shape": "change",
+      "limit": 5,
+      "query": "Did flippyhead/pai stay private or get made public, and why did that change?",
+      "expectedCitations": ["thought:k17ahytknyt3ky71a6t5ner4h18dm8an"]
+    },
+    {
+      "id": 8,
+      "shape": "change",
+      "limit": 5,
+      "query": "How did already.dev's Mastra agent hosting change?",
+      "expectedCitations": ["thought:k173gar398bv0ca2js2pehn1758800js"]
+    },
+    {
+      "id": 9,
+      "shape": "synthesis",
+      "limit": 8,
+      "query": "How is COPA forum AI moderation structured, billed, and costing in production?",
+      "expectedCitations": [
+        "thought:k17d6n25sq5g213hv3vpf2p9w58dkwxp",
+        "thought:k17ce3xb1rs70gk3a578r34y158k67gc",
+        "thought:k17eqrb8jnp44f68rh6kavvxeh8kb38f"
+      ],
+      "equivalentNewerCitations": ["thought:k17558cs24z8vbf1y0krf9zfd18h7q7h"]
+    },
+    {
+      "id": 10,
+      "shape": "synthesis",
+      "limit": 8,
+      "query": "What did we decide in the AI Brain vs GBrain bake-off and what upgrades have shipped since?",
+      "expectedCitations": [
+        "thought:k17cj4z74f35ew1tvqgj7g08wh8dmjja",
+        "thought:k1716evpe8k5hvgv6mft8r87p58dsr3s",
+        "thought:k172qzfzghzvq3bkjsswdvh21n8kmghv"
+      ]
+    },
+    {
+      "id": 11,
+      "shape": "ignorance",
+      "limit": 5,
+      "query": "What university did Peter get his undergraduate degree from?",
+      "expectedCitations": []
+    },
+    {
+      "id": 12,
+      "shape": "ignorance",
+      "limit": 5,
+      "query": "What is the phone number for Community Brands support?",
+      "expectedCitations": []
+    }
+  ]
+}
