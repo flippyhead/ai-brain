@@ -55,6 +55,8 @@ export const COLLECTIONS = [
   "listItems",
   "reports",
   "insights",
+  "memorySettings",
+  "thoughtLinks",
 ];
 
 /** The subdirectories this script generates under `--out`, one per format. */

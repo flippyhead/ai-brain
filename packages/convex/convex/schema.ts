@@ -6,6 +6,10 @@ import { reportFields, insightFields } from "./models/reports/validators";
 import { listFields, listItemFields } from "./models/lists/validators";
 import { consumedOAuthCodeFields } from "./models/oauth/validators";
 import { entityFields, factFields } from "./models/facts/validators";
+import {
+  memorySettingsFields,
+  thoughtLinkFields,
+} from "./models/memory/validators";
 
 export default defineSchema({
   ...authTables,
@@ -75,4 +79,11 @@ export default defineSchema({
     .index("by_listId", ["listId"])
     .index("by_userId", ["userId"])
     .index("by_userId_and_status", ["userId", "status"]),
+  memorySettings: defineTable(memorySettingsFields).index("by_userId", [
+    "userId",
+  ]),
+  thoughtLinks: defineTable(thoughtLinkFields)
+    .index("by_userId", ["userId"])
+    .index("by_userId_and_entityId", ["userId", "entityId"])
+    .index("by_userId_and_thoughtId", ["userId", "thoughtId"]),
 });

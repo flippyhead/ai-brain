@@ -33,6 +33,7 @@ export const search = action({
     query: v.string(),
     limit: v.optional(v.number()),
     includeHistorical: v.optional(v.boolean()),
+    domains: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args): Promise<HydratedFact[]> => {
     const userId = await requireMcpUserId(ctx);
@@ -41,6 +42,7 @@ export const search = action({
       query: args.query,
       limit: args.limit,
       includeHistorical: args.includeHistorical,
+      domains: args.domains,
     });
   },
 });

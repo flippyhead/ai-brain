@@ -27,6 +27,8 @@ export const capture = action({
     sourceRef: v.optional(v.string()),
     observedAt: v.optional(v.number()),
     batchId: v.optional(v.string()),
+    domains: v.optional(v.array(v.string())),
+    reviewAt: v.optional(v.number()),
   },
   returns: v.object({
     thoughtId: v.optional(v.id("thoughts")),
@@ -55,6 +57,8 @@ export const capture = action({
         sourceRef: args.sourceRef,
         observedAt: args.observedAt,
         batchId: args.batchId,
+        domains: args.domains,
+        reviewAt: args.reviewAt,
       },
     );
   },
@@ -66,6 +70,7 @@ export const search = action({
     type: v.optional(thoughtType),
     limit: v.optional(v.number()),
     includeHistorical: v.optional(v.boolean()),
+    domains: v.optional(v.array(v.string())),
   },
   returns: v.array(
     v.object({
@@ -82,6 +87,8 @@ export const search = action({
       validTo: v.optional(v.number()),
       supersededAt: v.optional(v.number()),
       changeReason: v.optional(v.string()),
+      domains: v.optional(v.array(v.string())),
+      reviewAt: v.optional(v.number()),
     }),
   ),
   handler: async (ctx, args) => {
@@ -98,12 +105,15 @@ export const search = action({
       validTo?: number;
       supersededAt?: number;
       changeReason?: string;
+      domains?: string[];
+      reviewAt?: number;
     }> = await ctx.runAction(internal.models.thoughts.actions.hybridSearch, {
       userId,
       query: args.query,
       type: args.type,
       limit: args.limit,
       includeHistorical: args.includeHistorical,
+      domains: args.domains,
     });
 
     return hits.map((h) => ({
@@ -120,6 +130,8 @@ export const search = action({
       validTo: h.validTo,
       supersededAt: h.supersededAt,
       changeReason: h.changeReason,
+      domains: h.domains,
+      reviewAt: h.reviewAt,
     }));
   },
 });
@@ -143,6 +155,8 @@ export const getByIds = action({
       supersededBy: v.optional(v.id("thoughts")),
       supersedes: v.optional(v.array(v.id("thoughts"))),
       changeReason: v.optional(v.string()),
+      domains: v.optional(v.array(v.string())),
+      reviewAt: v.optional(v.number()),
     }),
   ),
   handler: async (ctx, args) => {
@@ -162,6 +176,8 @@ export const getByIds = action({
       supersededBy?: Id<"thoughts">;
       supersedes?: Array<Id<"thoughts">>;
       changeReason?: string;
+      domains?: string[];
+      reviewAt?: number;
     }> = await ctx.runQuery(internal.models.thoughts.private.getByIds, {
       ids: args.ids,
     });
@@ -183,6 +199,8 @@ export const getByIds = action({
         supersededBy: d.supersededBy,
         supersedes: d.supersedes,
         changeReason: d.changeReason,
+        domains: d.domains,
+        reviewAt: d.reviewAt,
       }));
   },
 });

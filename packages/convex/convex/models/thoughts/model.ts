@@ -22,6 +22,8 @@ type ThoughtProvenance = {
   observedAt?: number;
   batchId?: string;
   confidence?: number;
+  domains?: string[];
+  reviewAt?: number;
 };
 
 export const DEFAULT_CORE_MEMORY_LIMIT = 10;
@@ -321,6 +323,16 @@ export async function _forgetThought(
       });
       detachedSuccessor = successor._id;
     }
+  }
+
+  const links = await ctx.db
+    .query("thoughtLinks")
+    .withIndex("by_userId_and_thoughtId", (q) =>
+      q.eq("userId", userId).eq("thoughtId", id),
+    )
+    .collect();
+  for (const link of links) {
+    await ctx.db.delete(link._id);
   }
 
   await ctx.db.delete(id);

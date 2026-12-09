@@ -10,6 +10,12 @@ import {
 } from "../thoughts/memoryLifecycle";
 import { extractEntityCandidates, normalizeEntityText } from "./entityMatch";
 import { CURRENT_EMBEDDING_MODEL } from "../thoughts/helpers";
+import { matchesDomainFilter, normalizeDomainFilter } from "../memory/domains";
+import {
+  checkFactRules,
+  MemoryRuleError,
+  sortDueLast,
+} from "../memory/memoryRules";
 import {
   entityKind,
   entitySelector,
@@ -501,6 +507,8 @@ export type RememberFactArgs = {
   cardinality?: "single" | "multiple";
   changeKind?: "changed" | "corrected";
   changeReason?: string;
+  domains?: string[];
+  reviewAt?: number;
 };
 
 export async function rememberFact(
@@ -512,11 +520,26 @@ export async function rememberFact(
   if (args.observedAt !== undefined && !Number.isFinite(args.observedAt)) {
     throw new Error("observedAt must be a finite timestamp");
   }
+  if (args.reviewAt !== undefined && !Number.isFinite(args.reviewAt)) {
+    throw new Error("reviewAt must be a finite timestamp");
+  }
   const subject = await resolveEntity(ctx, userId, args.subject);
   const predicate = normalizePredicate(args.predicate);
+  const ruleViolation = checkFactRules(
+    {
+      predicate,
+      value:
+        args.value.type === "entity" ? { type: "entity" } : args.value,
+    },
+    { credentials: false },
+  );
+  if (ruleViolation) {
+    throw new MemoryRuleError(ruleViolation);
+  }
   if (predicate === "date_of_birth" && args.value.type !== "date") {
     throw new Error("date_of_birth must use an exact date value");
   }
+  const normalizedDomains = normalizeDomainFilter(args.domains);
   const value = await normalizeFactValue(ctx, userId, args.value);
   const objectEntity =
     value.type === "entity" ? await ctx.db.get(value.entityId) : null;
@@ -580,6 +603,8 @@ export async function rememberFact(
       confidence: 1,
       statement,
       searchText,
+      domains: normalizedDomains ?? duplicate.domains,
+      reviewAt: args.reviewAt ?? duplicate.reviewAt,
       updatedAt: Date.now(),
     });
     return {
@@ -620,6 +645,8 @@ export async function rememberFact(
     supersedes:
       affected.length > 0 ? affected.map((fact) => fact._id) : undefined,
     changeReason,
+    domains: normalizedDomains,
+    reviewAt: args.reviewAt,
   });
 
   for (const prior of affected) {
@@ -735,6 +762,8 @@ export async function hydrateFact(ctx: QueryCtx, fact: Doc<"facts">) {
     supersededBy: fact.supersededBy,
     supersedes: fact.supersedes,
     changeReason: fact.changeReason,
+    domains: fact.domains,
+    reviewAt: fact.reviewAt,
     createdAt: fact._creationTime,
     updatedAt: fact.updatedAt,
   };
@@ -752,15 +781,21 @@ export async function getRetrievableFacts(
   ctx: QueryCtx,
   userId: Id<"users">,
   ids: Id<"facts">[],
-  options: { includeHistorical?: boolean; activeAt?: number } = {},
+  options: {
+    includeHistorical?: boolean;
+    activeAt?: number;
+    domains?: readonly string[];
+  } = {},
 ) {
   const activeAt = options.activeAt ?? Date.now();
+  const domainFilter = normalizeDomainFilter(options.domains);
   const docs = await Promise.all(ids.map((id) => ctx.db.get(id)));
   const retrievable = docs.filter(
     (fact): fact is Doc<"facts"> =>
       fact !== null &&
       fact.userId === userId &&
-      isFactRetrievable(fact, options.includeHistorical, activeAt),
+      isFactRetrievable(fact, options.includeHistorical, activeAt) &&
+      matchesDomainFilter(fact.domains, domainFilter),
   );
   return await Promise.all(retrievable.map((fact) => hydrateFact(ctx, fact)));
 }
@@ -880,7 +915,7 @@ export async function recallExactFacts(
   ctx: QueryCtx,
   userId: Id<"users">,
   query: string,
-  options: { limit?: number } = {},
+  options: { limit?: number; domains?: readonly string[] } = {},
 ): Promise<ExactFactResult[]> {
   const cleanedQuery = boundedText(
     query,
@@ -892,6 +927,8 @@ export async function recallExactFacts(
     throw new Error("Exact recall limit must be a positive integer");
   }
   const limit = Math.min(requested, MAX_FACT_SEARCH_LIMIT);
+  const domainFilter = normalizeDomainFilter(options.domains);
+  const activeAt = Date.now();
 
   const mentions = await findEntitiesNamed(
     ctx,
@@ -913,8 +950,12 @@ export async function recallExactFacts(
         // whatever history happens to sort first.
         .filter((q) => q.eq(q.field("status"), "current"))
         .take(EXACT_FACTS_PER_ENTITY);
-      return facts
-        .filter((fact) => isFactRetrievable(fact, false))
+      const ranked = facts
+        .filter(
+          (fact) =>
+            isFactRetrievable(fact, false, activeAt) &&
+            matchesDomainFilter(fact.domains, domainFilter),
+        )
         .map((fact) => ({
           fact,
           overlap: queryOverlap(fact, queryTerms),
@@ -926,6 +967,7 @@ export async function recallExactFacts(
             Number(b.fact.isCore ?? false) - Number(a.fact.isCore ?? false) ||
             b.fact._creationTime - a.fact._creationTime,
         );
+      return sortDueLast(ranked, (item) => item.fact.reviewAt, activeAt);
     }),
   );
 
@@ -985,6 +1027,7 @@ export async function searchFacts(
     limit?: number;
     includeHistorical?: boolean;
     activeAt?: number;
+    domains?: readonly string[];
   } = {},
 ) {
   const { query: cleanedQuery, limit } = normalizeFactSearch(
@@ -992,7 +1035,9 @@ export async function searchFacts(
     options.limit,
   );
   const activeAt = options.activeAt ?? Date.now();
-  const selected = await ctx.db
+  const domainFilter = normalizeDomainFilter(options.domains);
+  const takeLimit = domainFilter ? Math.min(limit * 4, 200) : limit;
+  const raw = await ctx.db
     .query("facts")
     .withSearchIndex("by_searchText", (q) => {
       const search = q.search("searchText", cleanedQuery).eq("userId", userId);
@@ -1005,8 +1050,14 @@ export async function searchFacts(
         ? q.neq(q.field("status"), "retracted")
         : currentFactValidityFilter(q, activeAt),
     )
-    .take(limit);
-  return await Promise.all(selected.map((fact) => hydrateFact(ctx, fact)));
+    .take(takeLimit);
+  const selected = raw
+    .filter((fact) => matchesDomainFilter(fact.domains, domainFilter))
+    .slice(0, limit);
+  const hydrated = await Promise.all(
+    selected.map((fact) => hydrateFact(ctx, fact)),
+  );
+  return sortDueLast(hydrated, (fact) => fact.reviewAt, activeAt);
 }
 
 /**
@@ -1187,6 +1238,15 @@ export async function forgetEntity(
   ]);
   const done = moreSubject === null && moreReferencing === null;
   if (done) {
+    const links = await ctx.db
+      .query("thoughtLinks")
+      .withIndex("by_userId_and_entityId", (q) =>
+        q.eq("userId", userId).eq("entityId", entityId),
+      )
+      .collect();
+    for (const link of links) {
+      await ctx.db.delete(link._id);
+    }
     await ctx.db.delete(entityId);
   }
 

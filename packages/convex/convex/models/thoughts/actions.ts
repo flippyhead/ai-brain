@@ -26,6 +26,8 @@ import {
   HYBRID_TEXT_RRF_WEIGHT,
   THOUGHT_VECTOR_MIN_SCORE,
 } from "../recallBlend";
+import { matchesDomainFilter, normalizeDomainFilter } from "../memory/domains";
+import { sortDueLast } from "../memory/memoryRules";
 
 // Break circular type inference — actions.ts exports are part of `internal`'s type,
 // so referencing `internal` here creates a cycle. Runtime behavior is unchanged.
@@ -43,6 +45,8 @@ export const captureThought = internalAction({
     sourceRef: v.optional(v.string()),
     observedAt: v.optional(v.number()),
     batchId: v.optional(v.string()),
+    domains: v.optional(v.array(v.string())),
+    reviewAt: v.optional(v.number()),
   },
   returns: v.object({
     thoughtId: v.optional(v.id("thoughts")),
@@ -305,6 +309,8 @@ export const captureThought = internalAction({
               observedAt: args.observedAt,
               batchId: args.batchId?.trim(),
               confidence: 1,
+              domains: args.domains,
+              reviewAt: args.reviewAt,
             },
           );
           const count = classification.relatedThoughtIds.length;
@@ -363,6 +369,8 @@ export const captureThought = internalAction({
         observedAt: args.observedAt,
         batchId: args.batchId?.trim(),
         confidence: 1,
+        domains: args.domains,
+        reviewAt: args.reviewAt,
       },
     );
 
@@ -377,6 +385,7 @@ export const hybridSearch = internalAction({
     type: v.optional(thoughtType),
     limit: v.optional(v.number()),
     includeHistorical: v.optional(v.boolean()),
+    domains: v.optional(v.array(v.string())),
   },
   returns: v.array(
     v.object({
@@ -391,12 +400,15 @@ export const hybridSearch = internalAction({
       validTo: v.optional(v.number()),
       supersededAt: v.optional(v.number()),
       changeReason: v.optional(v.string()),
+      domains: v.optional(v.array(v.string())),
+      reviewAt: v.optional(v.number()),
     }),
   ),
   handler: async (ctx, args) => {
     const limit = args.limit ?? 10;
     const candidateCap = 50;
     const K = HYBRID_RRF_K;
+    const domainFilter = normalizeDomainFilter(args.domains);
 
     // Generate embedding once; run vector + text in parallel
     const embedding = await ctx.runAction(
@@ -408,7 +420,10 @@ export const hybridSearch = internalAction({
     const [vectorHits, textHits] = await Promise.all([
       ctx.vectorSearch("thoughts", "by_embedding", {
         vector: embedding,
-        limit: args.includeHistorical ? candidateCap : candidateCap * 4,
+        limit:
+          args.includeHistorical && !domainFilter
+            ? candidateCap
+            : candidateCap * 4,
         filter: (q) => q.eq("userId", args.userId),
       }),
       ctx.runQuery(internal.models.thoughts.private.searchByText, {
@@ -418,6 +433,7 @@ export const hybridSearch = internalAction({
         limit: candidateCap,
         includeHistorical: args.includeHistorical,
         activeAt,
+        domains: domainFilter,
       }),
     ]);
 
@@ -444,6 +460,8 @@ export const hybridSearch = internalAction({
       validTo?: number;
       supersededAt?: number;
       changeReason?: string;
+      domains?: string[];
+      reviewAt?: number;
     }> =
       vectorIds.length === 0
         ? []
@@ -457,7 +475,8 @@ export const hybridSearch = internalAction({
         return (
           doc !== undefined &&
           (args.type === undefined || doc.metadata.type === args.type) &&
-          isMemoryRetrievable(doc, args.includeHistorical, activeAt)
+          isMemoryRetrievable(doc, args.includeHistorical, activeAt) &&
+          matchesDomainFilter(doc.domains, domainFilter)
         );
       })
       .slice(0, candidateCap);
@@ -496,12 +515,14 @@ export const hybridSearch = internalAction({
       validTo?: number;
       supersededAt?: number;
       changeReason?: string;
+      domains?: string[];
+      reviewAt?: number;
     }> = await ctx.runQuery(internal.models.thoughts.private.getByIds, {
       ids: rankedIds as Array<Id<"thoughts">>,
     });
     const hydratedById = new Map(hydrated.map((d) => [d._id as string, d]));
 
-    return rankedIds
+    const rows = rankedIds
       .map((id) => {
         const doc = hydratedById.get(id);
         return doc
@@ -517,9 +538,13 @@ export const hybridSearch = internalAction({
               validTo: doc.validTo,
               supersededAt: doc.supersededAt,
               changeReason: doc.changeReason,
+              domains: doc.domains,
+              reviewAt: doc.reviewAt,
             }
           : null;
       })
       .filter((d): d is NonNullable<typeof d> => d !== null);
+
+    return sortDueLast(rows, (row) => row.reviewAt, activeAt);
   },
 });

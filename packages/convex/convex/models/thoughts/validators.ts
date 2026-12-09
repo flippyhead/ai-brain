@@ -52,6 +52,10 @@ export const thoughtLifecycleFields = {
   observedAt: v.optional(v.number()),
   batchId: v.optional(v.string()),
   confidence: v.optional(v.number()),
+  // Account-defined lowercase domain slugs (at most 2 per memory).
+  domains: v.optional(v.array(v.string())),
+  // Optional soft review date (Unix ms); past-due items sort last (`dueLast`).
+  reviewAt: v.optional(v.number()),
 };
 
 export const thoughtFields = {
