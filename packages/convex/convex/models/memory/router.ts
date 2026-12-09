@@ -249,8 +249,6 @@ export const ROUTER_JSON_SCHEMA = {
   properties: {
     items: {
       type: "array",
-      minItems: 1,
-      maxItems: MAX_ROUTE_ITEMS,
       items: {
         type: "object",
         additionalProperties: false,
@@ -309,19 +307,25 @@ export const ROUTER_JSON_SCHEMA = {
             ],
           },
           cardinality: {
-            type: ["string", "null"],
-            enum: ["single", "multiple", null],
+            anyOf: [
+              { type: "string", enum: ["single", "multiple"] },
+              { type: "null" },
+            ],
           },
           changeKind: {
-            type: ["string", "null"],
-            enum: ["changed", "corrected", null],
+            anyOf: [
+              { type: "string", enum: ["changed", "corrected"] },
+              { type: "null" },
+            ],
           },
           changeReason: { type: ["string", "null"] },
           // Thought fields
           thoughtContent: { type: ["string", "null"] },
           thoughtType: {
-            type: ["string", "null"],
-            enum: [...THOUGHT_TYPES, null],
+            anyOf: [
+              { type: "string", enum: [...THOUGHT_TYPES] },
+              { type: "null" },
+            ],
           },
           linkedEntities: {
             type: "array",
@@ -477,8 +481,9 @@ export async function requestMemoryRoute(
     });
 
     if (!response.ok) {
+      const errorDetail = await response.text().catch(() => "");
       console.error(
-        `[remember] Anthropic router failed: ${response.status} ${response.statusText}`,
+        `[remember] Anthropic router failed: ${response.status} ${response.statusText}${errorDetail ? ` — ${errorDetail.slice(0, 300)}` : ""}`,
       );
       return null;
     }

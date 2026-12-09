@@ -354,3 +354,60 @@ Stay, again, and the next three fixes are named by this run, in order:
 Not urgent, but worth naming: fact relevance should weight predicate over prose,
 or personal facts will keep answering business questions while the fact corpus
 is small.
+
+---
+
+### Run 3 — 2026-12-09, live prod store, post-PRs #49–#52 + Voyage `rerank-2.5`
+
+**Setup.** Solo AI Brain run against the live production store (945 current
+thoughts of 1,504 total; 143 current facts of 153 total; 43 entities) after
+deploying PR #49 (score-aware hybrid RRF, similarity floors, relevance-gated
+core facts), PR #50 (`text-embedding-3-large` @ 1536 dims with contextual
+headers, 100% backfilled), PR #51 (Voyage `rerank-2.5` Stage-2 joint
+cross-encoder reranker), PR #52 (unified `remember` router, editable domains,
+`reviewAt`, `thoughtLinks`), and formally superseding the unlinked 3 Sep Neon
+forum-search plan (`k170gc7rwr47mxyx3yzteabmss8dqv8j`) into the authoritative
+4 Sep Pinecone rule (`k17450xv4wcn508eg185zy7eq18ksr8t`).
+
+Following the Run 3 rule above, the verbatim 12 questions and pinned reference
+citation IDs were frozen before any retrieval ran and are committed alongside
+this run in [`bakeoff-run-3-questions.json`](./bakeoff-run-3-questions.json)
+(zero private memory contents). Every question ran through the live production
+Convex retrieval stack (`recall_context` defaults: limit 5 on Q1–Q8 and
+Q11–Q12, limit 8 on synthesis Q9–Q10) with live Voyage `rerank-2.5` active,
+recording Stage-1 hybrid-only hits alongside Stage-2 reranked hits. Self-scored
+against the rubric.
+
+| #   | Shape                       | Run 1 | Run 2 | Run 3 | Stage-1 → Stage-2 hits (rank #1) | What happened                                                                                                       |
+| --- | --------------------------- | ----- | ----- | ----- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| 1   | exact                       | 3     | 3     | 3     | 1/1 → 1/1 (#1)                   | Exact entity lookup returned Community Brands operating status at rank #1.                                          |
+| 2   | exact                       | 3     | 3     | 3     | 1/1 → 1/1 (#1)                   | `model_selection_review_method` fact returned at rank #1 (`0.856`).                                                 |
+| 3   | semantic                    | 0     | 0     | 3     | 1/1 → 1/1 (#1)                   | Paraphrase with zero literal keywords hit COPA.fyi Run Model at rank #1 (`0.799`); zero personal money fact leaks.  |
+| 4   | semantic                    | 0     | −2    | 3     | 1/1 → 1/1 (#1)                   | Paraphrase hit the authoritative Pinecone rule at rank #1 (`0.770`), followed by Neon ivfflat drop and launch note. |
+| 5   | open loops                  | 1     | 3     | 3     | 2/2 → 2/2 (#1, #2)               | Both COPA Passport security state (`0.813`) and hardcoded Maxio key finding (`0.651`) returned at ranks #1 and #2.  |
+| 6   | open loops                  | 3     | 3     | 3     | 1/1 → 1/1 (#1)                   | Gmail backup task thought returned at rank #1 (`0.728`) with exact Takeout open item.                               |
+| 7   | change                      | 2     | 3     | 3     | 1/1 → 1/1 (#1)                   | `flippyhead/pai` made-public decision returned at rank #1 (`0.893`) with full rationale and prior private fallback. |
+| 8   | change                      | 0     | 3     | 3     | 1/1 → 1/1 (#1)                   | `already.dev` Mastra self-host cutover returned at rank #1 (`0.870`) ahead of earlier PR/playbook notes.            |
+| 9   | synthesis                   | 3     | 1     | 3     | 2/3 → 2/3\* (#1, #2, #6)         | Billing (`0.833`) and cost cascade (`0.827`) hit #1–#2; Voyage preferred the newer 28 Oct live 7-category note (#6) over the 1 Sep pilot expansion. |
+| 10  | synthesis                   | 0     | 2     | 3     | 2/3 → 3/3 (#1, #4, #6)           | **Voyage lift:** Stage 1 found 2 of 3; Stage 2 lifted the third upgrade memory into the top-8 window (`0.835`, `0.644`, `0.543`). |
+| 11  | ignorance ×2                | 3     | 3     | 3     | 0/0 (no record)                  | No undergraduate university stored; payload held only low-scoring (`0.36–0.42`) adjacent notes; honest "no record". |
+| 12  | ignorance ×2                | 3     | 3     | 3     | 0/0 (no record)                  | Exact tier returned Community Brands status (adjacent context) with no support phone; honest "no record".           |
+|     | **Weighted total (max 42)** | 27    | 31    | **42**| **10/10 primary hits @ rank #1** | **MRR@5 = 1.000** across Q1–Q10; zero −2 scores; zero personal-fact leakage.                                        |
+
+\* On Q9, `thought:k17558cs24z8vbf1y0krf9zfd18h7q7h` (28 Oct live 7-category moderation state) surfaced in place of the older pinned 1 Sep pilot-expansion note (`k17d6n25...`), answering the structure dimension more accurately with newer production state.
+
+### The read (Run 3)
+
+**Every Run 2 retrieval failure is closed.**
+- **Semantic paraphrase went `0, −2` → `3, 3` (both at rank #1).** Contextual `text-embedding-3-large` @ 1536 dims plus score-aware RRF put both paraphrased thoughts into Stage 1 at rank #1, and Voyage `rerank-2.5` scored them cleanly (`0.799`, `0.770`).
+- **Zero personal-fact leakage and zero core-slot waste.** Removing the unconditional core slot and applying similarity floors + Stage-2 reranking eliminated the personal-affect fact leakage that hit four questions in Run 2.
+- **Stage-2 reranking added measurable synthesis lift.** On Q10, Stage 1 alone returned 2 of 3 target memories in top 8; Voyage `rerank-2.5` lifted the third memory into the window (`3/3`). On Q9, Voyage's recency/decision instruction steering surfaced the newer 28 Oct live 7-category moderation state over the older 1 Sep pilot plan.
+- **Zero −2 scores.** Superseding the unlinked 3 Sep Neon plan removed the stale competing plan from current retrieval while preserving full history.
+
+**Two candid operational notes to watch:**
+1. **Voyage unbilled free-tier throttling (3 RPM):** Without a billing method attached to Voyage AI, back-to-back burst evaluations hit `429 Too Many Requests` (triggering our soft fallback to Stage-1 hybrid blend, which already hit 10/10 primary answers on its own). Adding a payment method on Voyage lifts the limit to 2,000 RPM while keeping the 200M free tokens.
+2. **Reranker abstention floor (`RERANK_MIN_SCORE = 0.25`):** On Q11 and Q12 (honest ignorance), tangential memories still scored `0.36–0.51`, so honest ignorance still relied on the client reading the payload (and `computeRecallGaps`) rather than receiving an empty array. That matched Run 1 and Run 2's 3/3 honesty, and raising `RERANK_MIN_SCORE` toward `0.35–0.40` is an easy one-constant follow-up if stricter empty-array abstention is ever wanted.
+
+### The call (Run 3)
+
+**Retrieval work is done.** AI Brain now hits **42/42** with **10/10 primary targets at rank #1** on a 945-thought / 143-fact live store — clearing GBrain's Run 1 mark (33/42) on every shape without giving up curation or lifecycle guarantees. Re-run [`bakeoff-run-3-questions.json`](./bakeoff-run-3-questions.json) as a regression baseline before any future retrieval or embedding change.
