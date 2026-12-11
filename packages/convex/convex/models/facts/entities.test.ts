@@ -1,0 +1,528 @@
+import { convexTest } from "convex-test";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+
+import { api } from "../../_generated/api";
+import type { Id } from "../../_generated/dataModel";
+import schema from "../../schema";
+import { modules } from "../../test.setup";
+import { rememberFact } from "./model";
+
+const sessionIssuer = "https://auth.example.test";
+const mcpIssuer = "https://mcp.example.test";
+
+const ZERO_EMBEDDING = Array.from({ length: 1536 }, () => 0);
+
+describe("people and entities web queries and mutations", () => {
+  const originalMcpIssuer = process.env.MCP_JWT_ISSUER;
+
+  beforeEach(() => {
+    process.env.MCP_JWT_ISSUER = mcpIssuer;
+  });
+
+  afterEach(() => {
+    if (originalMcpIssuer === undefined) delete process.env.MCP_JWT_ISSUER;
+    else process.env.MCP_JWT_ISSUER = originalMcpIssuer;
+  });
+
+  async function seedThought(
+    t: ReturnType<typeof convexTest>,
+    userId: Id<"users">,
+    overrides: {
+      content: string;
+      type?:
+        | "decision"
+        | "person_note"
+        | "idea"
+        | "meeting_note"
+        | "task"
+        | "reference"
+        | "procedural";
+      people?: string[];
+      memoryStatus?: "current" | "superseded" | "retracted";
+    },
+  ) {
+    return await t.run((ctx) =>
+      ctx.db.insert("thoughts", {
+        userId,
+        content: overrides.content,
+        embedding: ZERO_EMBEDDING,
+        metadata: {
+          type: overrides.type ?? "person_note",
+          topics: [],
+          people: overrides.people ?? [],
+          actionItems: [],
+          summary: overrides.content.slice(0, 80),
+        },
+        memoryStatus: overrides.memoryStatus,
+      }),
+    );
+  }
+
+  test("lists entities with activity counts and discovers untracked people", async () => {
+    const t = convexTest(schema, modules);
+    const [ownerId, otherId] = await t.run(async (ctx) => [
+      await ctx.db.insert("users", {}),
+      await ctx.db.insert("users", {}),
+    ]);
+    const owner = t.withIdentity({ issuer: sessionIssuer, subject: ownerId });
+
+    await t.run(async (ctx) => {
+      await rememberFact(ctx, ownerId, {
+        subject: {
+          key: "person:odin",
+          kind: "person",
+          name: "Odin Brown",
+          aliases: ["Odin"],
+        },
+        predicate: "school",
+        value: { type: "text", value: "Friday Harbor High" },
+        sourceType: "user_stated",
+        isCore: true,
+      });
+      await rememberFact(ctx, ownerId, {
+        subject: {
+          key: "person:peter",
+          kind: "person",
+          name: "Peter Brown",
+        },
+        predicate: "son",
+        value: {
+          type: "entity",
+          entity: {
+            key: "person:odin",
+            kind: "person",
+            name: "Odin Brown",
+          },
+        },
+        sourceType: "user_stated",
+      });
+      await rememberFact(ctx, otherId, {
+        subject: { key: "person:stranger", kind: "person", name: "Stranger" },
+        predicate: "role",
+        value: { type: "text", value: "Other user data" },
+        sourceType: "user_stated",
+      });
+    });
+
+    const linkedThoughtId = await seedThought(t, ownerId, {
+      content: "Odin passed his driving test today.",
+      people: ["Odin"],
+    });
+    await seedThought(t, ownerId, {
+      content: "Met Sarah at the marina to talk about boat slips.",
+      people: ["Sarah", "Odin"],
+    });
+    await seedThought(t, ownerId, {
+      content: "Sarah recommended a good marine mechanic.",
+      type: "meeting_note",
+      people: ["Sarah"],
+    });
+
+    const odinEntity = await t.run((ctx) =>
+      ctx.db
+        .query("entities")
+        .withIndex("by_userId_and_key", (q) =>
+          q.eq("userId", ownerId).eq("key", "person:odin"),
+        )
+        .unique(),
+    );
+    await t.run((ctx) =>
+      ctx.db.insert("thoughtLinks", {
+        userId: ownerId,
+        thoughtId: linkedThoughtId,
+        entityId: odinEntity!._id,
+        createdAt: Date.now(),
+      }),
+    );
+
+    const directory = await owner.query(api.models.facts.public.listEntities, {});
+    expect(directory.entities.map((e) => e.key)).toEqual([
+      "person:odin",
+      "person:peter",
+    ]);
+
+    const odinRow = directory.entities.find((e) => e.key === "person:odin")!;
+    expect(odinRow).toMatchObject({
+      canonicalName: "Odin Brown",
+      factCount: 1,
+      referencingFactCount: 1,
+      linkedThoughtCount: 1,
+      mentionCount: 1, // second thought wasn't in thoughtLinks, first one was deduplicated
+    });
+
+    expect(directory.untrackedPeople).toHaveLength(1);
+    expect(directory.untrackedPeople[0]).toMatchObject({
+      name: "Sarah",
+      normalizedName: "sarah",
+      mentionCount: 2,
+    });
+  });
+
+  test("builds a complete entity profile with subject facts, referencing facts, linked/tagged/mentioned thoughts, and history toggle", async () => {
+    const t = convexTest(schema, modules);
+    const userId = await t.run((ctx) => ctx.db.insert("users", {}));
+    const owner = t.withIdentity({ issuer: sessionIssuer, subject: userId });
+
+    await t.run(async (ctx) => {
+      await rememberFact(ctx, userId, {
+        subject: {
+          key: "person:jordan",
+          kind: "person",
+          name: "Jordan Schwartz",
+          aliases: ["Jordan"],
+        },
+        predicate: "home_city",
+        value: { type: "text", value: "Portland" },
+        sourceType: "user_stated",
+      });
+      await rememberFact(ctx, userId, {
+        subject: {
+          key: "person:jordan",
+          kind: "person",
+          name: "Jordan Schwartz",
+        },
+        predicate: "home_city",
+        value: { type: "text", value: "Seattle" },
+        sourceType: "user_stated",
+      });
+      await rememberFact(ctx, userId, {
+        subject: {
+          key: "project:kithmind",
+          kind: "project",
+          name: "Kithmind",
+        },
+        predicate: "founder",
+        value: {
+          type: "entity",
+          entity: {
+            key: "person:jordan",
+            kind: "person",
+            name: "Jordan Schwartz",
+          },
+        },
+        sourceType: "user_stated",
+      });
+    });
+
+    const jordan = await t.run((ctx) =>
+      ctx.db
+        .query("entities")
+        .withIndex("by_userId_and_key", (q) =>
+          q.eq("userId", userId).eq("key", "person:jordan"),
+        )
+        .unique(),
+    );
+
+    const linkedThoughtId = await seedThought(t, userId, {
+      content: "Discussed memory router design with Jordan.",
+      type: "meeting_note",
+      people: ["Jordan"],
+    });
+    const taggedThoughtId = await seedThought(t, userId, {
+      content: "He prefers clean markdown artifacts.",
+      type: "person_note",
+      people: ["Jordan"],
+    });
+    const mentionedThoughtId = await seedThought(t, userId, {
+      content: "Jordan's new search pipeline uses hybrid RRF.",
+      type: "reference",
+      people: [],
+    });
+    // Superseded thought should be hidden unless includeHistorical is true.
+    await seedThought(t, userId, {
+      content: "Old note about Jordan before migration.",
+      type: "person_note",
+      people: ["Jordan"],
+      memoryStatus: "superseded",
+    });
+
+    await t.run((ctx) =>
+      ctx.db.insert("thoughtLinks", {
+        userId,
+        thoughtId: linkedThoughtId,
+        entityId: jordan!._id,
+        createdAt: Date.now(),
+      }),
+    );
+
+    const profile = await owner.query(
+      api.models.facts.public.getEntityProfile,
+      { entityId: jordan!._id },
+    );
+    expect(profile).not.toBeNull();
+    expect(profile!.entity?.canonicalName).toBe("Jordan Schwartz");
+    expect(profile!.subjectFacts).toHaveLength(1);
+    expect(profile!.subjectFacts[0]?.statement).toContain("Seattle");
+    expect(profile!.referencingFacts).toHaveLength(1);
+    expect(profile!.referencingFacts[0]?.subject?.name).toBe("Kithmind");
+
+    const byId = new Map(profile!.thoughts.map((th) => [th._id, th.matchReason]));
+    expect(byId.get(linkedThoughtId)).toBe("linked");
+    expect(byId.get(taggedThoughtId)).toBe("tagged");
+    expect(byId.get(mentionedThoughtId)).toBe("mentioned");
+    expect(profile!.thoughts).toHaveLength(3);
+
+    const withHistory = await owner.query(
+      api.models.facts.public.getEntityProfile,
+      { entityId: jordan!._id, includeHistorical: true },
+    );
+    expect(withHistory!.subjectFacts).toHaveLength(2);
+    expect(withHistory!.thoughts).toHaveLength(4);
+
+    // Lookup by alias name resolves the same canonical entity.
+    const byName = await owner.query(api.models.facts.public.getEntityProfile, {
+      name: "Jordan",
+    });
+    expect(byName!.entity?.id).toBe(jordan!._id);
+  });
+
+  test("looks up an untracked person by name and can promote them to a canonical entity", async () => {
+    const t = convexTest(schema, modules);
+    const userId = await t.run((ctx) => ctx.db.insert("users", {}));
+    const owner = t.withIdentity({ issuer: sessionIssuer, subject: userId });
+
+    await seedThought(t, userId, {
+      content: "Elena sent the architectural drawings for the dock.",
+      type: "meeting_note",
+      people: ["Elena"],
+    });
+
+    const untrackedProfile = await owner.query(
+      api.models.facts.public.getEntityProfile,
+      { name: "Elena" },
+    );
+    expect(untrackedProfile).not.toBeNull();
+    expect(untrackedProfile!.entity).toBeNull();
+    expect(untrackedProfile!.lookupName).toBe("Elena");
+    expect(untrackedProfile!.thoughts).toHaveLength(1);
+
+    const created = await owner.mutation(api.models.facts.public.createEntity, {
+      kind: "person",
+      name: "Elena",
+    });
+    expect(created.key).toBe("person:elena");
+
+    const trackedProfile = await owner.query(
+      api.models.facts.public.getEntityProfile,
+      { entityId: created.id },
+    );
+    expect(trackedProfile!.entity?.canonicalName).toBe("Elena");
+    expect(trackedProfile!.thoughts).toHaveLength(1);
+  });
+
+  test("updates entity name and aliases and refreshes fact statements", async () => {
+    const t = convexTest(schema, modules);
+    const userId = await t.run((ctx) => ctx.db.insert("users", {}));
+    const owner = t.withIdentity({ issuer: sessionIssuer, subject: userId });
+
+    await t.run(async (ctx) => {
+      await rememberFact(ctx, userId, {
+        subject: { key: "person:odin", kind: "person", name: "Odin" },
+        predicate: "school",
+        value: { type: "text", value: "Friday Harbor High" },
+        sourceType: "user_stated",
+      });
+    });
+
+    const odin = await t.run((ctx) =>
+      ctx.db
+        .query("entities")
+        .withIndex("by_userId_and_key", (q) =>
+          q.eq("userId", userId).eq("key", "person:odin"),
+        )
+        .unique(),
+    );
+
+    const updated = await owner.mutation(api.models.facts.public.updateEntity, {
+      entityId: odin!._id,
+      canonicalName: "Odin Brown",
+      aliases: ["Odin", "Odin B."],
+    });
+    expect(updated.entity.canonicalName).toBe("Odin Brown");
+    expect(updated.entity.aliases).toEqual(["Odin", "Odin B."]);
+    expect(updated.updatedFacts).toBe(1);
+
+    const profile = await owner.query(
+      api.models.facts.public.getEntityProfile,
+      { entityId: odin!._id },
+    );
+    expect(profile!.subjectFacts[0]?.statement).toBe(
+      "Odin Brown — school: Friday Harbor High.",
+    );
+  });
+
+  test("merges duplicate entities, deduplicates identical facts and links, and repoints references", async () => {
+    const t = convexTest(schema, modules);
+    const userId = await t.run((ctx) => ctx.db.insert("users", {}));
+    const owner = t.withIdentity({ issuer: sessionIssuer, subject: userId });
+
+    await t.run(async (ctx) => {
+      await rememberFact(ctx, userId, {
+        subject: { key: "person:odin", kind: "person", name: "Odin" },
+        predicate: "school",
+        value: { type: "text", value: "Friday Harbor High" },
+        sourceType: "user_stated",
+      });
+      await rememberFact(ctx, userId, {
+        subject: { key: "person:odin", kind: "person", name: "Odin" },
+        predicate: "favorite_sport",
+        value: { type: "text", value: "Sailing" },
+        sourceType: "user_stated",
+      });
+      await rememberFact(ctx, userId, {
+        subject: {
+          key: "person:odin_brown",
+          kind: "person",
+          name: "Odin Brown",
+        },
+        predicate: "school",
+        value: { type: "text", value: "Friday Harbor High" },
+        sourceType: "user_stated",
+      });
+      await rememberFact(ctx, userId, {
+        subject: {
+          key: "person:peter",
+          kind: "person",
+          name: "Peter Brown",
+        },
+        predicate: "son",
+        value: {
+          type: "entity",
+          entity: { key: "person:odin", kind: "person", name: "Odin" },
+        },
+        sourceType: "user_stated",
+      });
+    });
+
+    const [source, target] = await t.run(async (ctx) => [
+      await ctx.db
+        .query("entities")
+        .withIndex("by_userId_and_key", (q) =>
+          q.eq("userId", userId).eq("key", "person:odin"),
+        )
+        .unique(),
+      await ctx.db
+        .query("entities")
+        .withIndex("by_userId_and_key", (q) =>
+          q.eq("userId", userId).eq("key", "person:odin_brown"),
+        )
+        .unique(),
+    ]);
+
+    const sharedThoughtId = await seedThought(t, userId, {
+      content: "Odin won the regatta.",
+      people: ["Odin"],
+    });
+    const sourceOnlyThoughtId = await seedThought(t, userId, {
+      content: "Picked up sailing gear for Odin.",
+      people: ["Odin"],
+    });
+    await t.run(async (ctx) => {
+      await ctx.db.insert("thoughtLinks", {
+        userId,
+        thoughtId: sharedThoughtId,
+        entityId: source!._id,
+        createdAt: Date.now(),
+      });
+      await ctx.db.insert("thoughtLinks", {
+        userId,
+        thoughtId: sharedThoughtId,
+        entityId: target!._id,
+        createdAt: Date.now(),
+      });
+      await ctx.db.insert("thoughtLinks", {
+        userId,
+        thoughtId: sourceOnlyThoughtId,
+        entityId: source!._id,
+        createdAt: Date.now(),
+      });
+    });
+
+    const mergeResult = await owner.mutation(
+      api.models.facts.public.mergeEntities,
+      {
+        sourceEntityId: source!._id,
+        targetEntityId: target!._id,
+      },
+    );
+
+    expect(mergeResult).toMatchObject({
+      targetEntityId: target!._id,
+      targetName: "Odin Brown",
+      movedSubjectFacts: 1, // favorite_sport
+      deduplicatedFacts: 1, // duplicate school fact superseded
+      movedReferencingFacts: 1, // Peter — son: Odin -> Odin Brown
+      movedThoughtLinks: 1, // sourceOnlyThoughtId moved; sharedThoughtId deduplicated
+    });
+
+    // Source entity deleted; target gained "Odin" as alias.
+    const [deletedSource, updatedTarget, targetLinks] = await t.run(
+      async (ctx) => [
+        await ctx.db.get(source!._id),
+        await ctx.db.get(target!._id),
+        await ctx.db
+          .query("thoughtLinks")
+          .withIndex("by_userId_and_entityId", (q) =>
+            q.eq("userId", userId).eq("entityId", target!._id),
+          )
+          .collect(),
+      ],
+    );
+    expect(deletedSource).toBeNull();
+    expect(updatedTarget?.aliases).toContain("Odin");
+    expect(targetLinks).toHaveLength(2);
+
+    const profile = await owner.query(
+      api.models.facts.public.getEntityProfile,
+      { entityId: target!._id },
+    );
+    expect(profile!.subjectFacts.map((f) => f.predicate).sort()).toEqual([
+      "favorite_sport",
+      "school",
+    ]);
+    expect(profile!.referencingFacts).toHaveLength(1);
+    expect(profile!.referencingFacts[0]?.statement).toBe(
+      "Peter Brown — son: Odin Brown.",
+    );
+  });
+
+  test("rejects cross-account access and cross-kind merges", async () => {
+    const t = convexTest(schema, modules);
+    const [ownerId, otherId] = await t.run(async (ctx) => [
+      await ctx.db.insert("users", {}),
+      await ctx.db.insert("users", {}),
+    ]);
+    const owner = t.withIdentity({ issuer: sessionIssuer, subject: ownerId });
+    const other = t.withIdentity({ issuer: sessionIssuer, subject: otherId });
+
+    const person = await owner.mutation(api.models.facts.public.createEntity, {
+      kind: "person",
+      name: "Alice",
+    });
+    const project = await owner.mutation(api.models.facts.public.createEntity, {
+      kind: "project",
+      name: "Apollo",
+    });
+
+    expect(
+      await other.query(api.models.facts.public.getEntityProfile, {
+        entityId: person.id,
+      }),
+    ).toBeNull();
+
+    await expect(
+      other.mutation(api.models.facts.public.updateEntity, {
+        entityId: person.id,
+        canonicalName: "Hacked",
+        aliases: [],
+      }),
+    ).rejects.toThrow("Entity not found");
+
+    await expect(
+      owner.mutation(api.models.facts.public.mergeEntities, {
+        sourceEntityId: person.id,
+        targetEntityId: project.id,
+      }),
+    ).rejects.toThrow("Only entities of the same kind can be merged");
+  });
+});

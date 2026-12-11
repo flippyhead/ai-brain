@@ -333,3 +333,47 @@ export const recall = internalAction({
     return await recallFacts(ctx, args);
   },
 });
+
+const REEMBED_BATCH_LIMIT = 40;
+
+/**
+ * Re-embeds facts whose `searchText` changed after an entity rename, alias
+ * update, or merge. Runs asynchronously from the scheduler so mutations stay
+ * fast and atomic; any provider outage leaves keyword search intact until
+ * `backfillFactEmbeddings` catches up.
+ */
+export const reembedFacts = internalAction({
+  args: {
+    items: v.array(
+      v.object({
+        factId: v.id("facts"),
+        searchText: v.string(),
+      }),
+    ),
+  },
+  returns: v.object({
+    embedded: v.number(),
+    skipped: v.number(),
+  }),
+  handler: async (ctx, args) => {
+    const batch = args.items.slice(0, REEMBED_BATCH_LIMIT);
+    const remaining = args.items.slice(REEMBED_BATCH_LIMIT);
+    let embedded = 0;
+    let skipped = 0;
+    for (const item of batch) {
+      const outcome = await attachFactEmbedding(
+        ctx,
+        item.factId,
+        item.searchText,
+      );
+      if (outcome === "embedded") embedded += 1;
+      else skipped += 1;
+    }
+    if (remaining.length > 0) {
+      await ctx.scheduler.runAfter(0, internal.models.facts.actions.reembedFacts, {
+        items: remaining,
+      });
+    }
+    return { embedded, skipped };
+  },
+});
