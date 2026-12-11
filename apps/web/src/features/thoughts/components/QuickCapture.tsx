@@ -4,7 +4,11 @@ import { api } from "@repo/db/convex/_generated/api";
 import { useAction } from "convex/react";
 import { useState } from "react";
 
-export function QuickCapture() {
+export function QuickCapture({
+  onCaptured,
+}: {
+  onCaptured?: () => void;
+} = {}) {
   const captureThought = useAction(api.models.thoughts.publicActions.capture);
   const [content, setContent] = useState("");
   const [loading, setLoading] = useState(false);
@@ -23,6 +27,7 @@ export function QuickCapture() {
           `Saved as ${result.metadata.type.replace("_", " ")}: ${result.metadata.summary}`,
         );
         setContent("");
+        onCaptured?.();
       } else {
         setStatus(
           result.operationSummary ??
