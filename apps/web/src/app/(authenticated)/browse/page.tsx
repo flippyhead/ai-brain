@@ -3,6 +3,7 @@
 import { api } from "@repo/db/convex/_generated/api";
 import { Id } from "@repo/db/convex/_generated/dataModel";
 import { useMutation,useQuery } from "convex/react";
+import Link from "next/link";
 import { useState } from "react";
 
 import { CreateListInput } from "@/features/lists/components/CreateListInput";
@@ -316,7 +317,16 @@ export default function BrowsePage() {
                       color: "#666",
                     }}
                   >
-                    <span>{fact.subject?.key ?? "unknown subject"}</span>
+                    {fact.subject ? (
+                      <Link
+                        href={`/people?id=${encodeURIComponent(fact.subject.id)}`}
+                        style={{ color: "#0070f3", textDecoration: "none" }}
+                      >
+                        {fact.subject.name}
+                      </Link>
+                    ) : (
+                      <span>unknown subject</span>
+                    )}
                     <span>·</span>
                     <span>{fact.predicate}</span>
                     <span>·</span>

@@ -1,10 +1,14 @@
 "use client";
 
+import Link from "next/link";
+
 interface ThoughtCardProps {
   thought: {
     _id: string;
     _creationTime: number;
     content: string;
+    memoryStatus?: string;
+    domains?: string[];
     metadata: {
       type: string;
       topics: string[];
@@ -13,6 +17,8 @@ interface ThoughtCardProps {
       summary: string;
     };
   };
+  matchReason?: "linked" | "tagged" | "mentioned";
+  onSelectPerson?: (name: string) => void;
 }
 
 const typeColors: Record<string, string> = {
@@ -25,7 +31,17 @@ const typeColors: Record<string, string> = {
   procedural: "#e0f7fa",
 };
 
-export function ThoughtCard({ thought }: ThoughtCardProps) {
+const matchReasonLabel: Record<"linked" | "tagged" | "mentioned", string> = {
+  linked: "linked",
+  tagged: "tagged",
+  mentioned: "mentioned",
+};
+
+export function ThoughtCard({
+  thought,
+  matchReason,
+  onSelectPerson,
+}: ThoughtCardProps) {
   const date = new Date(thought._creationTime).toLocaleDateString("en-US", {
     month: "short",
     day: "numeric",
@@ -33,6 +49,8 @@ export function ThoughtCard({ thought }: ThoughtCardProps) {
     hour: "2-digit",
     minute: "2-digit",
   });
+  const isHistorical =
+    thought.memoryStatus !== undefined && thought.memoryStatus !== "current";
 
   return (
     <div
@@ -40,7 +58,8 @@ export function ThoughtCard({ thought }: ThoughtCardProps) {
         border: "1px solid #e0e0e0",
         borderRadius: 8,
         padding: 16,
-        backgroundColor: "#fff",
+        backgroundColor: isHistorical ? "#fafafa" : "#fff",
+        opacity: isHistorical ? 0.72 : 1,
       }}
     >
       <div
@@ -63,6 +82,34 @@ export function ThoughtCard({ thought }: ThoughtCardProps) {
         >
           {thought.metadata.type.replace("_", " ")}
         </span>
+        {isHistorical && (
+          <span
+            style={{
+              padding: "2px 8px",
+              borderRadius: 4,
+              fontSize: 12,
+              backgroundColor: "#eeeeee",
+              color: "#666",
+            }}
+          >
+            {thought.memoryStatus}
+          </span>
+        )}
+        {matchReason && (
+          <span
+            style={{
+              padding: "2px 8px",
+              borderRadius: 4,
+              fontSize: 11,
+              backgroundColor:
+                matchReason === "linked" ? "#e8f5e9" : "#f5f5f5",
+              color: matchReason === "linked" ? "#2e7d32" : "#666",
+              border: "1px solid #e0e0e0",
+            }}
+          >
+            {matchReasonLabel[matchReason]}
+          </span>
+        )}
         {thought.metadata.topics.map((topic) => (
           <span
             key={topic}
@@ -76,24 +123,49 @@ export function ThoughtCard({ thought }: ThoughtCardProps) {
             {topic}
           </span>
         ))}
-        {thought.metadata.people.map((person) => (
-          <span
-            key={person}
-            style={{
-              padding: "2px 8px",
-              borderRadius: 4,
-              fontSize: 12,
-              backgroundColor: "#fce4ec",
-            }}
-          >
-            @{person}
-          </span>
-        ))}
+        {thought.metadata.people.map((person) =>
+          onSelectPerson ? (
+            <button
+              key={person}
+              type="button"
+              onClick={() => onSelectPerson(person)}
+              style={{
+                padding: "2px 8px",
+                borderRadius: 4,
+                fontSize: 12,
+                backgroundColor: "#fce4ec",
+                border: "none",
+                cursor: "pointer",
+                color: "inherit",
+                fontFamily: "inherit",
+              }}
+            >
+              @{person}
+            </button>
+          ) : (
+            <Link
+              key={person}
+              href={`/people?name=${encodeURIComponent(person)}`}
+              style={{
+                padding: "2px 8px",
+                borderRadius: 4,
+                fontSize: 12,
+                backgroundColor: "#fce4ec",
+                color: "inherit",
+                textDecoration: "none",
+              }}
+            >
+              @{person}
+            </Link>
+          ),
+        )}
         <span style={{ marginLeft: "auto", fontSize: 12, color: "#999" }}>
           {date}
         </span>
       </div>
-      <p style={{ margin: 0, lineHeight: 1.5 }}>{thought.content}</p>
+      <p style={{ margin: 0, lineHeight: 1.5, whiteSpace: "pre-wrap" }}>
+        {thought.content}
+      </p>
       {thought.metadata.actionItems.length > 0 && (
         <ul style={{ margin: "8px 0 0", paddingLeft: 20, color: "#666" }}>
           {thought.metadata.actionItems.map((item, i) => (

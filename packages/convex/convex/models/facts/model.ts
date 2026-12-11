@@ -56,10 +56,12 @@ function boundedText(value: string, label: string, maxChars: number): string {
   return normalized;
 }
 
+export function normalizeEntityDisplayName(name: string): string {
+  return boundedText(name, "Entity name", ENTITY_NAME_MAX_CHARS);
+}
+
 export function normalizeEntityName(name: string): string {
-  return normalizeEntityText(
-    boundedText(name, "Entity name", ENTITY_NAME_MAX_CHARS),
-  );
+  return normalizeEntityText(normalizeEntityDisplayName(name));
 }
 
 function slugifyEntityName(name: string): string {
@@ -132,7 +134,7 @@ export function normalizeIsoDate(value: string): string {
   return `${yearText}-${monthText}-${dayText}`;
 }
 
-function normalizeAliases(
+export function normalizeAliases(
   aliases: string[] | undefined,
   canonicalName: string,
 ): { aliases: string[]; normalizedAliases: string[] } {
@@ -404,7 +406,7 @@ async function normalizeFactValue(
   }
 }
 
-function factValueKey(value: Doc<"facts">["value"]): string {
+export function factValueKey(value: Doc<"facts">["value"]): string {
   switch (value.type) {
     case "entity":
       return `entity:${value.entityId}`;
@@ -415,7 +417,7 @@ function factValueKey(value: Doc<"facts">["value"]): string {
   }
 }
 
-function displayFactValue(
+export function displayFactValue(
   value: Doc<"facts">["value"],
   objectEntity: Doc<"entities"> | null,
 ): string {
@@ -433,8 +435,31 @@ function displayFactValue(
   }
 }
 
-function predicateLabel(predicate: string): string {
+export function predicateLabel(predicate: string): string {
   return predicate.replaceAll("_", " ");
+}
+
+export function buildFactText(
+  subject: Pick<Doc<"entities">, "key" | "canonicalName" | "aliases">,
+  predicate: string,
+  value: Doc<"facts">["value"],
+  objectEntity: Pick<Doc<"entities">, "key" | "canonicalName" | "aliases"> | null,
+): { statement: string; searchText: string } {
+  const displayedValue = displayFactValue(value, objectEntity as Doc<"entities"> | null);
+  const statement = `${subject.canonicalName} — ${predicateLabel(predicate)}: ${displayedValue}.`;
+  const searchText = [
+    subject.key,
+    subject.canonicalName,
+    ...subject.aliases,
+    predicate,
+    predicateLabel(predicate),
+    displayedValue,
+    objectEntity?.key,
+    ...(objectEntity?.aliases ?? []),
+  ]
+    .filter((item): item is string => Boolean(item))
+    .join(" ");
+  return { statement, searchText };
 }
 
 export function isFactActive(fact: Doc<"facts">, at = Date.now()): boolean {
@@ -546,20 +571,12 @@ export async function rememberFact(
   if (objectEntity && objectEntity.userId !== userId) {
     throw new Error("Fact value entity is unavailable");
   }
-  const displayedValue = displayFactValue(value, objectEntity);
-  const statement = `${subject.canonicalName} — ${predicateLabel(predicate)}: ${displayedValue}.`;
-  const searchText = [
-    subject.key,
-    subject.canonicalName,
-    ...subject.aliases,
+  const { statement, searchText } = buildFactText(
+    subject,
     predicate,
-    predicateLabel(predicate),
-    displayedValue,
-    objectEntity?.key,
-    ...(objectEntity?.aliases ?? []),
-  ]
-    .filter((item): item is string => Boolean(item))
-    .join(" ");
+    value,
+    objectEntity,
+  );
   const sourceRef = normalizeOptionalText(
     args.sourceRef,
     "Source reference",
