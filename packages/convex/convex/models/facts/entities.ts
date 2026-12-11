@@ -28,6 +28,7 @@ const MAX_PROFILE_THOUGHT_LINKS = 100;
 const MAX_PROFILE_SEARCH_HITS = 40;
 const MAX_PROFILE_SEARCH_TERMS = 4;
 const MAX_PROFILE_PERSON_NOTES = 100;
+const MAX_PROFILE_RECENT_THOUGHTS = 100;
 const MIN_CONTENT_SEARCH_CHARS = 3;
 
 export type EntityDirectoryEntry = {
@@ -461,7 +462,7 @@ export async function getEntityProfile(
   }
 
   const shouldScanPersonNotes = !entity || entity.kind === "person";
-  const [searchBatches, personNotes] = await Promise.all([
+  const [searchBatches, personNotes, recentThoughts] = await Promise.all([
     Promise.all(
       searchTerms.map((term) =>
         ctx.db
@@ -480,6 +481,13 @@ export async function getEntityProfile(
           )
           .order("desc")
           .take(MAX_PROFILE_PERSON_NOTES)
+      : Promise.resolve([]),
+    shouldScanPersonNotes
+      ? ctx.db
+          .query("thoughts")
+          .withIndex("by_userId", (q) => q.eq("userId", userId))
+          .order("desc")
+          .take(MAX_PROFILE_RECENT_THOUGHTS)
       : Promise.resolve([]),
   ]);
 
@@ -500,7 +508,7 @@ export async function getEntityProfile(
     }
   }
 
-  for (const thought of personNotes) {
+  for (const thought of [...personNotes, ...recentThoughts]) {
     if (isTaggedInPeople(thought)) {
       recordThought(thought, "tagged");
     }
@@ -613,14 +621,18 @@ export async function updateEntityDetails(
       fact.value,
       objectEntity,
     );
-    if (fact.statement !== statement || fact.searchText !== searchText) {
+    const searchTextChanged = fact.searchText !== searchText;
+    if (fact.statement !== statement || searchTextChanged) {
       await ctx.db.patch(fact._id, {
         statement,
         searchText,
+        ...(searchTextChanged
+          ? { embedding: undefined, embeddingModel: undefined }
+          : {}),
         updatedAt: now,
       });
       updatedFacts += 1;
-      if (fact.searchText !== searchText) {
+      if (searchTextChanged) {
         factsToReembed.push({ factId: fact._id, searchText });
       }
     }
@@ -769,24 +781,38 @@ export async function mergeEntitiesModel(
     );
     const valueChanged =
       fact.value.type === "entity" && fact.value.entityId === source._id;
-    if (
-      valueChanged ||
-      fact.statement !== statement ||
-      fact.searchText !== searchText
-    ) {
+    const searchTextChanged = fact.searchText !== searchText;
+    if (valueChanged || fact.statement !== statement || searchTextChanged) {
       await ctx.db.patch(fact._id, {
         ...(valueChanged ? { value: updatedValue } : {}),
         statement,
         searchText,
+        ...(searchTextChanged
+          ? { embedding: undefined, embeddingModel: undefined }
+          : {}),
         updatedAt: now,
       });
-      if (fact.searchText !== searchText) {
+      if (searchTextChanged) {
         queueReembed(fact._id, searchText);
       }
     }
   }
 
-  // Track current subject facts on target to avoid duplicating identical claims.
+  // Track current subject facts on target to avoid duplicating claims whose
+  // validity window is already covered by a target fact.
+  const validityWindowCovers = (
+    outer: { validFrom?: number; validTo?: number },
+    inner: { validFrom?: number; validTo?: number },
+  ): boolean => {
+    const startCovered =
+      outer.validFrom === undefined ||
+      (inner.validFrom !== undefined && outer.validFrom <= inner.validFrom);
+    const endCovered =
+      outer.validTo === undefined ||
+      (inner.validTo !== undefined && outer.validTo >= inner.validTo);
+    return startCovered && endCovered;
+  };
+
   const targetCurrentFacts = targetSubjectFacts
     .filter((fact) => fact.status === "current")
     .map((fact) => ({
@@ -797,7 +823,6 @@ export async function mergeEntitiesModel(
           ? { type: "entity", entityId: target._id }
           : fact.value,
       ),
-      active: isFactActive(fact, now),
       validFrom: fact.validFrom,
       validTo: fact.validTo,
     }));
@@ -825,15 +850,17 @@ export async function mergeEntitiesModel(
     );
 
     const valueKey = factValueKey(updatedValue);
+    const searchTextChanged = fact.searchText !== searchText;
+    const staleEmbeddingPatch = searchTextChanged
+      ? { embedding: undefined, embeddingModel: undefined }
+      : {};
     const duplicateTarget =
       fact.status === "current"
         ? targetCurrentFacts.find(
             (existing) =>
               existing.predicate === fact.predicate &&
               existing.valueKey === valueKey &&
-              (existing.active ||
-                (existing.validFrom === fact.validFrom &&
-                  existing.validTo === fact.validTo)),
+              validityWindowCovers(existing, fact),
           )
         : undefined;
 
@@ -843,6 +870,7 @@ export async function mergeEntitiesModel(
         value: updatedValue,
         statement,
         searchText,
+        ...staleEmbeddingPatch,
         status: "superseded",
         supersededAt: now,
         supersededBy: duplicateTarget.id,
@@ -856,6 +884,7 @@ export async function mergeEntitiesModel(
         value: updatedValue,
         statement,
         searchText,
+        ...staleEmbeddingPatch,
         updatedAt: now,
       });
       movedSubjectFacts += 1;
@@ -864,13 +893,12 @@ export async function mergeEntitiesModel(
           id: fact._id,
           predicate: fact.predicate,
           valueKey,
-          active: isFactActive(fact, now),
           validFrom: fact.validFrom,
           validTo: fact.validTo,
         });
       }
     }
-    if (fact.searchText !== searchText) {
+    if (searchTextChanged) {
       queueReembed(fact._id, searchText);
     }
   }
@@ -891,14 +919,18 @@ export async function mergeEntitiesModel(
       updatedValue,
       updatedTarget,
     );
+    const searchTextChanged = fact.searchText !== searchText;
     await ctx.db.patch(fact._id, {
       value: updatedValue,
       statement,
       searchText,
+      ...(searchTextChanged
+        ? { embedding: undefined, embeddingModel: undefined }
+        : {}),
       updatedAt: now,
     });
     movedReferencingFacts += 1;
-    if (fact.searchText !== searchText) {
+    if (searchTextChanged) {
       queueReembed(fact._id, searchText);
     }
   }

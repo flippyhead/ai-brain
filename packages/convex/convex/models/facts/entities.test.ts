@@ -525,4 +525,131 @@ describe("people and entities web queries and mutations", () => {
       }),
     ).rejects.toThrow("Only entities of the same kind can be merged");
   });
+
+  test("includes non-person_note thoughts tagged in metadata.people even when name is absent from content", async () => {
+    const t = convexTest(schema, modules);
+    const userId = await t.run((ctx) => ctx.db.insert("users", {}));
+    const owner = t.withIdentity({ issuer: sessionIssuer, subject: userId });
+
+    const created = await owner.mutation(api.models.facts.public.createEntity, {
+      kind: "person",
+      name: "Claire",
+    });
+
+    const taggedMeetingId = await seedThought(t, userId, {
+      content: "Reviewed Q4 roadmap and decided to push launch two weeks.",
+      type: "meeting_note",
+      people: ["Claire"],
+    });
+
+    const profile = await owner.query(
+      api.models.facts.public.getEntityProfile,
+      { entityId: created.id },
+    );
+    expect(profile!.thoughts.map((th) => th._id)).toEqual([taggedMeetingId]);
+    expect(profile!.thoughts[0]?.matchReason).toBe("tagged");
+  });
+
+  test("preserves distinct validity windows during entity merge instead of superseding future facts", async () => {
+    const t = convexTest(schema, modules);
+    const userId = await t.run((ctx) => ctx.db.insert("users", {}));
+    const owner = t.withIdentity({ issuer: sessionIssuer, subject: userId });
+
+    const dayMs = 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    const tomorrow = now + dayMs;
+    const nextMonthStart = now + 30 * dayMs;
+    const nextMonthEnd = now + 60 * dayMs;
+
+    await t.run(async (ctx) => {
+      await rememberFact(ctx, userId, {
+        subject: { key: "person:sam_full", kind: "person", name: "Sam Lee" },
+        predicate: "home_city",
+        value: { type: "text", value: "Seattle" },
+        sourceType: "user_stated",
+        validFrom: now - dayMs,
+        validTo: tomorrow,
+      });
+      await rememberFact(ctx, userId, {
+        subject: { key: "person:sam", kind: "person", name: "Sam" },
+        predicate: "home_city",
+        value: { type: "text", value: "Seattle" },
+        sourceType: "user_stated",
+        validFrom: nextMonthStart,
+        validTo: nextMonthEnd,
+      });
+    });
+
+    const [source, target] = await t.run(async (ctx) => [
+      await ctx.db
+        .query("entities")
+        .withIndex("by_userId_and_key", (q) =>
+          q.eq("userId", userId).eq("key", "person:sam"),
+        )
+        .unique(),
+      await ctx.db
+        .query("entities")
+        .withIndex("by_userId_and_key", (q) =>
+          q.eq("userId", userId).eq("key", "person:sam_full"),
+        )
+        .unique(),
+    ]);
+
+    const result = await owner.mutation(api.models.facts.public.mergeEntities, {
+      sourceEntityId: source!._id,
+      targetEntityId: target!._id,
+    });
+    expect(result.movedSubjectFacts).toBe(1);
+    expect(result.deduplicatedFacts).toBe(0);
+
+    const facts = await t.run((ctx) =>
+      ctx.db
+        .query("facts")
+        .withIndex("by_userId_subject_predicate_status", (q) =>
+          q.eq("userId", userId).eq("subjectEntityId", target!._id),
+        )
+        .collect(),
+    );
+    expect(facts).toHaveLength(2);
+    expect(facts.every((f) => f.status === "current")).toBe(true);
+  });
+
+  test("clears stale embeddings when entity rename or merge changes fact searchText", async () => {
+    const t = convexTest(schema, modules);
+    const userId = await t.run((ctx) => ctx.db.insert("users", {}));
+    const owner = t.withIdentity({ issuer: sessionIssuer, subject: userId });
+
+    const factId = await t.run(async (ctx) => {
+      const res = await rememberFact(ctx, userId, {
+        subject: { key: "person:nina", kind: "person", name: "Nina" },
+        predicate: "role",
+        value: { type: "text", value: "Designer" },
+        sourceType: "user_stated",
+      });
+      await ctx.db.patch(res.factId, {
+        embedding: ZERO_EMBEDDING,
+        embeddingModel: "text-embedding-3-large-1536-v2",
+      });
+      return res.factId;
+    });
+
+    const nina = await t.run((ctx) =>
+      ctx.db
+        .query("entities")
+        .withIndex("by_userId_and_key", (q) =>
+          q.eq("userId", userId).eq("key", "person:nina"),
+        )
+        .unique(),
+    );
+
+    await owner.mutation(api.models.facts.public.updateEntity, {
+      entityId: nina!._id,
+      canonicalName: "Nina Patel",
+      aliases: ["Nina"],
+    });
+
+    const patched = await t.run((ctx) => ctx.db.get(factId));
+    expect(patched?.embedding).toBeUndefined();
+    expect(patched?.embeddingModel).toBeUndefined();
+  });
 });
