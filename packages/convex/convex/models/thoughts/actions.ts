@@ -549,8 +549,6 @@ export const hybridSearch = internalAction({
   },
 });
 
-const MAX_STATS_PAGES = 200;
-
 export type UserBrainStats = {
   totalThoughts: number;
   totalFacts: number;
@@ -604,7 +602,7 @@ export async function computeUserStats(
   const peopleCounts = new Map<string, number>();
 
   let thoughtCursor: string | null = null;
-  for (let pageIndex = 0; pageIndex < MAX_STATS_PAGES; pageIndex += 1) {
+  while (true) {
     const page: {
       totalThoughts: number;
       historicalThoughts: number;
@@ -654,7 +652,9 @@ export async function computeUserStats(
       );
     }
 
-    if (page.isDone || page.cursor === null) break;
+    if (page.isDone || page.cursor === null || page.cursor === thoughtCursor) {
+      break;
+    }
     thoughtCursor = page.cursor;
   }
 
@@ -662,7 +662,7 @@ export async function computeUserStats(
   let historicalFacts = 0;
   let retractedFacts = 0;
   let factCursor: string | null = null;
-  for (let pageIndex = 0; pageIndex < MAX_STATS_PAGES; pageIndex += 1) {
+  while (true) {
     const page: {
       totalFacts: number;
       historicalFacts: number;
@@ -680,7 +680,9 @@ export async function computeUserStats(
     historicalFacts += page.historicalFacts;
     retractedFacts += page.retractedFacts;
 
-    if (page.isDone || page.cursor === null) break;
+    if (page.isDone || page.cursor === null || page.cursor === factCursor) {
+      break;
+    }
     factCursor = page.cursor;
   }
 

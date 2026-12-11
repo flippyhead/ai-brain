@@ -19,6 +19,19 @@ export default function DashboardPage() {
   const recent = useQuery(api.models.thoughts.public.listRecent, {
     limit: 10,
   });
+  const latestFact = useQuery(api.models.facts.public.listRecent, {
+    limit: 1,
+  });
+
+  // Reactive fingerprint of recent thoughts + latest fact so external writes
+  // (e.g. from MCP clients) automatically refresh the paginated stats action.
+  const reactiveVersion = `${
+    recent?.map((t) => `${t._id}:${t.updatedAt ?? t._creationTime}`).join(",") ??
+    "loading"
+  }|${
+    latestFact?.map((f) => `${f.id}:${f.updatedAt ?? f.createdAt}`).join(",") ??
+    "loading"
+  }`;
 
   const loadStats = useCallback(async () => {
     try {
@@ -41,7 +54,7 @@ export default function DashboardPage() {
     return () => {
       cancelled = true;
     };
-  }, [fetchStats]);
+  }, [fetchStats, reactiveVersion]);
 
   return (
     <div>
