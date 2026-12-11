@@ -1692,8 +1692,8 @@ export function createMcpServer(convexAuthToken: string) {
     {},
     MCP_TOOL_ANNOTATIONS[MCP_TOOL_NAMES.getStats],
     async () => {
-      const stats = await convex.query(
-        api.models.thoughts.mcpQueries.getStats,
+      const stats = await convex.action(
+        api.models.thoughts.mcpActions.getStats,
         {},
       );
 

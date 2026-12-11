@@ -110,14 +110,20 @@ export const getStats = query({
   handler: async (ctx) => {
     const userId = await requireWebUserId(ctx);
 
+    // Bounded fallback: each thought/fact carries a 1536-float embedding (~12.3 KB),
+    // so an unbounded `.collect()` exceeds Convex's 16 MB query limit on large brains.
+    // Callers that want exact totals across unlimited brains should use
+    // `models/thoughts/publicActions:getStats`.
     const allThoughts = await ctx.db
       .query("thoughts")
       .withIndex("by_userId", (q) => q.eq("userId", userId))
-      .collect();
+      .order("desc")
+      .take(500);
     const allFacts = await ctx.db
       .query("facts")
       .withIndex("by_userId", (q) => q.eq("userId", userId))
-      .collect();
+      .order("desc")
+      .take(300);
     const activeAt = Date.now();
     const currentThoughts = allThoughts.filter((thought) =>
       isMemoryActive(thought, activeAt),
@@ -157,8 +163,12 @@ export const getStats = query({
     const dateRange =
       currentThoughts.length > 0
         ? {
-            earliest: currentThoughts[0]!._creationTime,
-            latest: currentThoughts[currentThoughts.length - 1]!._creationTime,
+            earliest: Math.min(
+              ...currentThoughts.map((thought) => thought._creationTime),
+            ),
+            latest: Math.max(
+              ...currentThoughts.map((thought) => thought._creationTime),
+            ),
           }
         : undefined;
 

@@ -2,6 +2,7 @@ import { action } from "../../_generated/server";
 import { internal as _internal } from "../../_generated/api";
 import { v } from "convex/values";
 import { requireWebUserId } from "../../lib/webAuth";
+import { computeUserStats, userBrainStatsValidator } from "./actions";
 import { memoryStatus, thoughtMetadata } from "./validators";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -72,5 +73,14 @@ export const search = action({
       query: args.query,
       limit: args.limit,
     });
+  },
+});
+
+export const getStats = action({
+  args: {},
+  returns: userBrainStatsValidator,
+  handler: async (ctx) => {
+    const userId = await requireWebUserId(ctx);
+    return await computeUserStats(ctx, userId);
   },
 });

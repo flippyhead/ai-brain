@@ -16,6 +16,8 @@ import {
   thoughtType,
 } from "./validators";
 import { matchesDomainFilter, normalizeDomainFilter } from "../memory/domains";
+import { isFactActive } from "../facts/model";
+import { isMemoryActive } from "./memoryLifecycle";
 
 export const getById = internalQuery({
   args: { id: v.id("thoughts") },
@@ -362,5 +364,143 @@ export const listAroundTime = internalQuery({
       ({ embedding: _embedding, embeddingModel: _embeddingModel, ...rest }) =>
         rest,
     );
+  },
+});
+
+const DEFAULT_STATS_PAGE_SIZE = 250;
+const MAX_STATS_PAGE_SIZE = 400;
+
+/**
+ * Aggregates one bounded page of an account's thoughts for `getStats`.
+ * Each thought carries a 1536-float embedding (~12.3 KB), so reading an entire
+ * large brain in one query exceeds Convex's 16 MB read limit; paging keeps
+ * every query invocation under ~5 MB regardless of brain size.
+ */
+export const pageThoughtStats = internalQuery({
+  args: {
+    userId: v.id("users"),
+    activeAt: v.number(),
+    cursor: v.optional(v.union(v.string(), v.null())),
+    pageSize: v.optional(v.number()),
+  },
+  returns: v.object({
+    totalThoughts: v.number(),
+    historicalThoughts: v.number(),
+    retractedThoughts: v.number(),
+    byType: v.array(v.object({ key: v.string(), count: v.number() })),
+    topics: v.array(v.object({ key: v.string(), count: v.number() })),
+    people: v.array(v.object({ key: v.string(), count: v.number() })),
+    earliest: v.optional(v.number()),
+    latest: v.optional(v.number()),
+    isDone: v.boolean(),
+    cursor: v.union(v.string(), v.null()),
+  }),
+  handler: async (ctx, args) => {
+    const numItems = Math.min(
+      Math.max(Math.trunc(args.pageSize ?? DEFAULT_STATS_PAGE_SIZE), 1),
+      MAX_STATS_PAGE_SIZE,
+    );
+    const page = await ctx.db
+      .query("thoughts")
+      .withIndex("by_userId", (q) => q.eq("userId", args.userId))
+      .paginate({ cursor: args.cursor ?? null, numItems });
+
+    let totalThoughts = 0;
+    let historicalThoughts = 0;
+    let retractedThoughts = 0;
+    let earliest: number | undefined;
+    let latest: number | undefined;
+    const typeCounts = new Map<string, number>();
+    const topicCounts = new Map<string, number>();
+    const peopleCounts = new Map<string, number>();
+
+    for (const thought of page.page) {
+      if (thought.memoryStatus === "superseded") historicalThoughts += 1;
+      else if (thought.memoryStatus === "retracted") retractedThoughts += 1;
+
+      if (!isMemoryActive(thought, args.activeAt)) continue;
+      totalThoughts += 1;
+      if (earliest === undefined || thought._creationTime < earliest) {
+        earliest = thought._creationTime;
+      }
+      if (latest === undefined || thought._creationTime > latest) {
+        latest = thought._creationTime;
+      }
+      typeCounts.set(
+        thought.metadata.type,
+        (typeCounts.get(thought.metadata.type) ?? 0) + 1,
+      );
+      for (const topic of thought.metadata.topics) {
+        topicCounts.set(topic, (topicCounts.get(topic) ?? 0) + 1);
+      }
+      for (const person of thought.metadata.people) {
+        peopleCounts.set(person, (peopleCounts.get(person) ?? 0) + 1);
+      }
+    }
+
+    return {
+      totalThoughts,
+      historicalThoughts,
+      retractedThoughts,
+      byType: [...typeCounts.entries()].map(([key, count]) => ({ key, count })),
+      topics: [...topicCounts.entries()].map(([key, count]) => ({
+        key,
+        count,
+      })),
+      people: [...peopleCounts.entries()].map(([key, count]) => ({
+        key,
+        count,
+      })),
+      earliest,
+      latest,
+      isDone: page.isDone,
+      cursor: page.isDone ? null : page.continueCursor,
+    };
+  },
+});
+
+/**
+ * Aggregates one bounded page of an account's facts for `getStats`.
+ */
+export const pageFactStats = internalQuery({
+  args: {
+    userId: v.id("users"),
+    activeAt: v.number(),
+    cursor: v.optional(v.union(v.string(), v.null())),
+    pageSize: v.optional(v.number()),
+  },
+  returns: v.object({
+    totalFacts: v.number(),
+    historicalFacts: v.number(),
+    retractedFacts: v.number(),
+    isDone: v.boolean(),
+    cursor: v.union(v.string(), v.null()),
+  }),
+  handler: async (ctx, args) => {
+    const numItems = Math.min(
+      Math.max(Math.trunc(args.pageSize ?? DEFAULT_STATS_PAGE_SIZE), 1),
+      MAX_STATS_PAGE_SIZE,
+    );
+    const page = await ctx.db
+      .query("facts")
+      .withIndex("by_userId", (q) => q.eq("userId", args.userId))
+      .paginate({ cursor: args.cursor ?? null, numItems });
+
+    let totalFacts = 0;
+    let historicalFacts = 0;
+    let retractedFacts = 0;
+    for (const fact of page.page) {
+      if (isFactActive(fact, args.activeAt)) totalFacts += 1;
+      if (fact.status === "superseded") historicalFacts += 1;
+      else if (fact.status === "retracted") retractedFacts += 1;
+    }
+
+    return {
+      totalFacts,
+      historicalFacts,
+      retractedFacts,
+      isDone: page.isDone,
+      cursor: page.isDone ? null : page.continueCursor,
+    };
   },
 });

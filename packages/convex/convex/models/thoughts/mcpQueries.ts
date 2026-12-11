@@ -75,14 +75,18 @@ export const getStats = query({
   }),
   handler: async (ctx) => {
     const userId = await requireMcpUserId(ctx);
+    // Bounded fallback: exact totals across unlimited brains use
+    // `models/thoughts/mcpActions:getStats`.
     const allThoughts = await ctx.db
       .query("thoughts")
       .withIndex("by_userId", (q) => q.eq("userId", userId))
-      .collect();
+      .order("desc")
+      .take(500);
     const allFacts = await ctx.db
       .query("facts")
       .withIndex("by_userId", (q) => q.eq("userId", userId))
-      .collect();
+      .order("desc")
+      .take(300);
     const activeAt = Date.now();
     const currentThoughts = allThoughts.filter((thought) =>
       isMemoryActive(thought, activeAt),

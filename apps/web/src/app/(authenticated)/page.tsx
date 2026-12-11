@@ -1,16 +1,60 @@
 "use client";
 
 import { api } from "@repo/db/convex/_generated/api";
-import { useQuery } from "convex/react";
+import { useAction, useQuery } from "convex/react";
+import { useCallback, useEffect, useState } from "react";
 
 import { QuickCapture } from "@/features/thoughts/components/QuickCapture";
 import { ThoughtCard } from "@/features/thoughts/components/ThoughtCard";
 
+interface DashboardStats {
+  totalThoughts: number;
+  totalFacts: number;
+  byType: Array<{ type: string; count: number }>;
+}
+
 export default function DashboardPage() {
-  const stats = useQuery(api.models.thoughts.public.getStats);
+  const fetchStats = useAction(api.models.thoughts.publicActions.getStats);
+  const [stats, setStats] = useState<DashboardStats | null>(null);
   const recent = useQuery(api.models.thoughts.public.listRecent, {
     limit: 10,
   });
+  const latestFact = useQuery(api.models.facts.public.listRecent, {
+    limit: 1,
+  });
+
+  // Reactive fingerprint of recent thoughts + latest fact so external writes
+  // (e.g. from MCP clients) automatically refresh the paginated stats action.
+  const reactiveVersion = `${
+    recent?.map((t) => `${t._id}:${t.updatedAt ?? t._creationTime}`).join(",") ??
+    "loading"
+  }|${
+    latestFact?.map((f) => `${f.id}:${f.updatedAt ?? f.createdAt}`).join(",") ??
+    "loading"
+  }`;
+
+  const loadStats = useCallback(async () => {
+    try {
+      const result = await fetchStats({});
+      setStats(result);
+    } catch (error) {
+      console.error("Failed to load brain stats:", error);
+    }
+  }, [fetchStats]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchStats({})
+      .then((result) => {
+        if (!cancelled) setStats(result);
+      })
+      .catch((error) => {
+        console.error("Failed to load brain stats:", error);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [fetchStats, reactiveVersion]);
 
   return (
     <div>
@@ -72,7 +116,7 @@ export default function DashboardPage() {
         </div>
       )}
 
-      <QuickCapture />
+      <QuickCapture onCaptured={loadStats} />
 
       <h2 style={{ marginTop: 32 }}>Recent Thoughts</h2>
       {recent === undefined ? (

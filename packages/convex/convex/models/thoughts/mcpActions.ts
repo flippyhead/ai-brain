@@ -4,6 +4,7 @@ import type { Id } from "../../_generated/dataModel";
 import { v, type Infer } from "convex/values";
 import { requireMcpUserId } from "../../lib/mcpAuth";
 import { rerankCandidates, truncateRerankSnippet } from "../../lib/rerank";
+import { computeUserStats, userBrainStatsValidator } from "./actions";
 import type { MemoryStatus } from "./memoryLifecycle";
 import {
   memorySourceType,
@@ -381,5 +382,14 @@ export const rerank = action({
         score: entry.score,
       })),
     };
+  },
+});
+
+export const getStats = action({
+  args: {},
+  returns: userBrainStatsValidator,
+  handler: async (ctx) => {
+    const userId = await requireMcpUserId(ctx);
+    return await computeUserStats(ctx, userId);
   },
 });

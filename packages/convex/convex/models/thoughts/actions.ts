@@ -1,4 +1,4 @@
-import { internalAction } from "../../_generated/server";
+import { internalAction, type ActionCtx } from "../../_generated/server";
 import { internal as _internal } from "../../_generated/api";
 import type { Id } from "../../_generated/dataModel";
 import { v, type Infer } from "convex/values";
@@ -548,3 +548,165 @@ export const hybridSearch = internalAction({
     return sortDueLast(rows, (row) => row.reviewAt, activeAt);
   },
 });
+
+export type UserBrainStats = {
+  totalThoughts: number;
+  totalFacts: number;
+  historicalThoughts: number;
+  historicalFacts: number;
+  retractedThoughts: number;
+  retractedFacts: number;
+  byType: Array<{ type: string; count: number }>;
+  topTopics: Array<{ topic: string; count: number }>;
+  topPeople: Array<{ person: string; count: number }>;
+  dateRange?: { earliest: number; latest: number };
+};
+
+export const userBrainStatsValidator = v.object({
+  totalThoughts: v.number(),
+  totalFacts: v.number(),
+  historicalThoughts: v.number(),
+  historicalFacts: v.number(),
+  retractedThoughts: v.number(),
+  retractedFacts: v.number(),
+  byType: v.array(v.object({ type: v.string(), count: v.number() })),
+  topTopics: v.array(v.object({ topic: v.string(), count: v.number() })),
+  topPeople: v.array(v.object({ person: v.string(), count: v.number() })),
+  dateRange: v.optional(
+    v.object({
+      earliest: v.number(),
+      latest: v.number(),
+    }),
+  ),
+});
+
+/**
+ * Computes exact account statistics by paging through `thoughts` and `facts`
+ * in bounded internal queries so large brains never exceed Convex's 16 MB
+ * per-query read limit.
+ */
+export async function computeUserStats(
+  ctx: ActionCtx,
+  userId: Id<"users">,
+  options: { pageSize?: number } = {},
+): Promise<UserBrainStats> {
+  const activeAt = Date.now();
+
+  let totalThoughts = 0;
+  let historicalThoughts = 0;
+  let retractedThoughts = 0;
+  let earliest: number | undefined;
+  let latest: number | undefined;
+  const typeCounts = new Map<string, number>();
+  const topicCounts = new Map<string, number>();
+  const peopleCounts = new Map<string, number>();
+
+  let thoughtCursor: string | null = null;
+  while (true) {
+    const page: {
+      totalThoughts: number;
+      historicalThoughts: number;
+      retractedThoughts: number;
+      byType: Array<{ key: string; count: number }>;
+      topics: Array<{ key: string; count: number }>;
+      people: Array<{ key: string; count: number }>;
+      earliest?: number;
+      latest?: number;
+      isDone: boolean;
+      cursor: string | null;
+    } = await ctx.runQuery(internal.models.thoughts.private.pageThoughtStats, {
+      userId,
+      activeAt,
+      cursor: thoughtCursor,
+      pageSize: options.pageSize,
+    });
+
+    totalThoughts += page.totalThoughts;
+    historicalThoughts += page.historicalThoughts;
+    retractedThoughts += page.retractedThoughts;
+    if (
+      page.earliest !== undefined &&
+      (earliest === undefined || page.earliest < earliest)
+    ) {
+      earliest = page.earliest;
+    }
+    if (
+      page.latest !== undefined &&
+      (latest === undefined || page.latest > latest)
+    ) {
+      latest = page.latest;
+    }
+    for (const entry of page.byType) {
+      typeCounts.set(entry.key, (typeCounts.get(entry.key) ?? 0) + entry.count);
+    }
+    for (const entry of page.topics) {
+      topicCounts.set(
+        entry.key,
+        (topicCounts.get(entry.key) ?? 0) + entry.count,
+      );
+    }
+    for (const entry of page.people) {
+      peopleCounts.set(
+        entry.key,
+        (peopleCounts.get(entry.key) ?? 0) + entry.count,
+      );
+    }
+
+    if (page.isDone || page.cursor === null || page.cursor === thoughtCursor) {
+      break;
+    }
+    thoughtCursor = page.cursor;
+  }
+
+  let totalFacts = 0;
+  let historicalFacts = 0;
+  let retractedFacts = 0;
+  let factCursor: string | null = null;
+  while (true) {
+    const page: {
+      totalFacts: number;
+      historicalFacts: number;
+      retractedFacts: number;
+      isDone: boolean;
+      cursor: string | null;
+    } = await ctx.runQuery(internal.models.thoughts.private.pageFactStats, {
+      userId,
+      activeAt,
+      cursor: factCursor,
+      pageSize: options.pageSize,
+    });
+
+    totalFacts += page.totalFacts;
+    historicalFacts += page.historicalFacts;
+    retractedFacts += page.retractedFacts;
+
+    if (page.isDone || page.cursor === null || page.cursor === factCursor) {
+      break;
+    }
+    factCursor = page.cursor;
+  }
+
+  return {
+    totalThoughts,
+    totalFacts,
+    historicalThoughts,
+    historicalFacts,
+    retractedThoughts,
+    retractedFacts,
+    byType: [...typeCounts.entries()]
+      .map(([type, count]) => ({ type, count }))
+      .sort((a, b) => b.count - a.count),
+    topTopics: [...topicCounts.entries()]
+      .map(([topic, count]) => ({ topic, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 10),
+    topPeople: [...peopleCounts.entries()]
+      .map(([person, count]) => ({ person, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 10),
+    dateRange:
+      earliest !== undefined && latest !== undefined
+        ? { earliest, latest }
+        : undefined,
+  };
+}
