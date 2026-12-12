@@ -34,6 +34,7 @@ export const EXPORT_COLLECTIONS = [
   "thoughts",
   "facts",
   "entities",
+  "entityKeyRedirects",
   "lists",
   "listItems",
   "reports",

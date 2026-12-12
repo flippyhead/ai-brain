@@ -13,10 +13,10 @@
     "test:once": "vitest run"
   },
   "dependencies": {
-    "@convex-dev/auth": "^0.0.95",
+    "@convex-dev/auth": "^0.0.100",
     "@modelcontextprotocol/sdk": "^1.32.0",
     "@repo/db": "workspace:*",
-    "convex": "^1.43.0",
+    "convex": "^1.48.0",
     "jose": "^6.2.8",
     "next": "^15.5.28",
     "react": "^19.0.0",

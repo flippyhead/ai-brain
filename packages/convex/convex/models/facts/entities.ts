@@ -949,6 +949,20 @@ export async function mergeEntitiesModel(
     }
   }
 
+  const redirects = await ctx.db
+    .query("entityKeyRedirects")
+    .withIndex("by_userId_and_entityId", (query) =>
+      query.eq("userId", userId).eq("entityId", source._id),
+    )
+    .collect();
+  for (const redirect of redirects) {
+    await ctx.db.patch(redirect._id, { entityId: target._id });
+  }
+  await ctx.db.insert("entityKeyRedirects", {
+    userId,
+    key: source.key,
+    entityId: target._id,
+  });
   await ctx.db.delete(source._id);
 
   return {
