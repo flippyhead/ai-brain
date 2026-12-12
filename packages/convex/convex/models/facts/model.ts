@@ -165,12 +165,24 @@ export async function resolveEntity(
   const normalizedName = normalizeEntityName(canonicalName);
   const key = normalizeEntityKey(selector.key, selector.kind, canonicalName);
   const incomingAliases = normalizeAliases(selector.aliases, canonicalName);
-  const existing = await ctx.db
-    .query("entities")
-    .withIndex("by_userId_and_key", (q) =>
-      q.eq("userId", userId).eq("key", key),
-    )
-    .unique();
+  const matches =
+    selector.key === undefined
+      ? await ctx.db
+          .query("entities")
+          .withIndex("by_userId_kind_normalizedName", (query) =>
+            query
+              .eq("userId", userId)
+              .eq("kind", selector.kind)
+              .eq("normalizedName", normalizedName),
+          )
+          .take(2)
+      : [];
+  if (matches.length > 1) {
+    throw new Error(
+      `Several entities are named "${canonicalName}"; supply an explicit key`,
+    );
+  }
+  const existing = matches[0] ?? (await findEntity(ctx, userId, { key }));
 
   if (existing) {
     if (existing.kind !== selector.kind) {
@@ -342,12 +354,22 @@ export async function findEntity(
   if ("key" in lookup) {
     const key = lookup.key.trim().normalize("NFKC").toLocaleLowerCase("en-US");
     if (!key) return null;
-    return await ctx.db
+    const direct = await ctx.db
       .query("entities")
       .withIndex("by_userId_and_key", (q) =>
         q.eq("userId", userId).eq("key", key),
       )
-      .first();
+      .unique();
+    if (direct) return direct;
+    const redirect = await ctx.db
+      .query("entityKeyRedirects")
+      .withIndex("by_userId_and_key", (query) =>
+        query.eq("userId", userId).eq("key", key),
+      )
+      .unique();
+    if (!redirect) return null;
+    const target = await ctx.db.get(redirect.entityId);
+    return target?.userId === userId ? target : null;
   }
   const mentions = await findEntitiesNamed(ctx, userId, [lookup.name]);
   const hits = mentions
@@ -1264,6 +1286,13 @@ export async function forgetEntity(
     for (const link of links) {
       await ctx.db.delete(link._id);
     }
+    const redirects = await ctx.db
+      .query("entityKeyRedirects")
+      .withIndex("by_userId_and_entityId", (query) =>
+        query.eq("userId", userId).eq("entityId", entityId),
+      )
+      .collect();
+    for (const redirect of redirects) await ctx.db.delete(redirect._id);
     await ctx.db.delete(entityId);
   }
 

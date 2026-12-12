@@ -1,4 +1,5 @@
 import { defineSchema, defineTable } from "convex/server";
+import { v } from "convex/values";
 import { authTables } from "@convex-dev/auth/server";
 import { thoughtFields } from "./models/thoughts/validators";
 import { apiKeyFields } from "./models/apiKeys/validators";
@@ -34,6 +35,13 @@ export default defineSchema({
       "kind",
       "normalizedName",
     ]),
+  entityKeyRedirects: defineTable({
+    userId: v.id("users"),
+    key: v.string(),
+    entityId: v.id("entities"),
+  })
+    .index("by_userId_and_key", ["userId", "key"])
+    .index("by_userId_and_entityId", ["userId", "entityId"]),
   facts: defineTable(factFields)
     .index("by_userId", ["userId"])
     .index("by_userId_and_status", ["userId", "status"])

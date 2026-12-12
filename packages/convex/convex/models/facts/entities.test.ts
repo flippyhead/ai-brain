@@ -5,7 +5,7 @@ import { api } from "../../_generated/api";
 import type { Id } from "../../_generated/dataModel";
 import schema from "../../schema";
 import { modules } from "../../test.setup";
-import { rememberFact } from "./model";
+import { findEntity, forgetEntity, rememberFact, resolveEntity } from "./model";
 
 const sessionIssuer = "https://auth.example.test";
 const mcpIssuer = "https://mcp.example.test";
@@ -57,6 +57,60 @@ describe("people and entities web queries and mutations", () => {
       }),
     );
   }
+
+  test("keeps merged keys working through later merges until forgotten", async () => {
+    const t = convexTest(schema, modules);
+    const userId = await t.run((ctx) => ctx.db.insert("users", {}));
+    const otherId = await t.run((ctx) => ctx.db.insert("users", {}));
+    const owner = t.withIdentity({ issuer: sessionIssuer, subject: userId });
+    const person = { kind: "person", name: "Sam Lee" } as const;
+    const resolve = (key?: string) =>
+      t.run((ctx) => resolveEntity(ctx, userId, { ...person, key }));
+    const original = await resolve("person:sam");
+    const second = await resolve("person:sam-lee");
+    const survivor = await resolve("person:sam_lee");
+    for (const [source, target] of [
+      [original, second],
+      [second, survivor],
+    ] as const) {
+      await owner.mutation(api.models.facts.public.mergeEntities, {
+        sourceEntityId: source._id,
+        targetEntityId: target._id,
+      });
+    }
+    for (const key of [original.key, second.key]) {
+      expect(
+        (await t.run((ctx) => findEntity(ctx, userId, { key })))?._id,
+      ).toBe(survivor._id);
+      expect((await resolve(key))._id).toBe(survivor._id);
+      expect(
+        await t.run((ctx) => findEntity(ctx, otherId, { key })),
+      ).toBeNull();
+    }
+    expect((await resolve())._id).toBe(survivor._id);
+    await t.run((ctx) => forgetEntity(ctx, userId, survivor._id, "Remove Sam"));
+    expect(
+      await t.run((ctx) => ctx.db.query("entityKeyRedirects").collect()),
+    ).toEqual([]);
+    expect((await resolve(original.key)).key).toBe(original.key);
+  });
+
+  test("keyless writes reuse a unique canonical name without conflating explicit namesakes", async () => {
+    const t = convexTest(schema, modules);
+    const userId = await t.run((ctx) => ctx.db.insert("users", {}));
+    const resolve = (key?: string) =>
+      t.run((ctx) =>
+        resolveEntity(ctx, userId, {
+          kind: "person",
+          name: "Sam Lee",
+          key,
+        }),
+      );
+    const first = await resolve("person:sam_lee");
+    expect((await resolve())._id).toBe(first._id);
+    expect((await resolve("person:sam-school"))._id).not.toBe(first._id);
+    await expect(resolve()).rejects.toThrow("Several entities");
+  });
 
   test("lists entities with activity counts and discovers untracked people", async () => {
     const t = convexTest(schema, modules);
@@ -135,7 +189,10 @@ describe("people and entities web queries and mutations", () => {
       }),
     );
 
-    const directory = await owner.query(api.models.facts.public.listEntities, {});
+    const directory = await owner.query(
+      api.models.facts.public.listEntities,
+      {},
+    );
     expect(directory.entities.map((e) => e.key)).toEqual([
       "person:odin",
       "person:peter",
@@ -256,7 +313,9 @@ describe("people and entities web queries and mutations", () => {
     expect(profile!.referencingFacts).toHaveLength(1);
     expect(profile!.referencingFacts[0]?.subject?.name).toBe("Kithmind");
 
-    const byId = new Map(profile!.thoughts.map((th) => [th._id, th.matchReason]));
+    const byId = new Map(
+      profile!.thoughts.map((th) => [th._id, th.matchReason]),
+    );
     expect(byId.get(linkedThoughtId)).toBe("linked");
     expect(byId.get(taggedThoughtId)).toBe("tagged");
     expect(byId.get(mentionedThoughtId)).toBe("mentioned");
