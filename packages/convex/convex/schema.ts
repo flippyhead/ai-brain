@@ -40,6 +40,7 @@ export default defineSchema({
     key: v.string(),
     entityId: v.id("entities"),
   })
+    .index("by_userId", ["userId"])
     .index("by_userId_and_key", ["userId", "key"])
     .index("by_userId_and_entityId", ["userId", "entityId"]),
   facts: defineTable(factFields)

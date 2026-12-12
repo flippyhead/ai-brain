@@ -49,6 +49,7 @@ const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
  */
 export const COLLECTIONS = [
   "entities",
+  "entityKeyRedirects",
   "facts",
   "thoughts",
   "lists",

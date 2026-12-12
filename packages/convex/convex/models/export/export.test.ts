@@ -5,6 +5,7 @@ import { internal } from "../../_generated/api";
 import type { Id } from "../../_generated/dataModel";
 import schema from "../../schema";
 import { modules } from "../../test.setup";
+import { resolveEntity } from "../facts/model";
 import { ACCOUNT_COUNT_CAP } from "./private";
 
 const embedding = Array.from({ length: 1536 }, () => 0.1);
@@ -30,6 +31,32 @@ function thought(
 }
 
 describe("account export", () => {
+  test("exports only the account's merged keys and destination IDs", async () => {
+    const t = convexTest(schema, modules);
+    const seed = () =>
+      t.run(async (ctx) => {
+        const userId = await ctx.db.insert("users", {});
+        const entity = await resolveEntity(ctx, userId, {
+          kind: "person",
+          name: "Sam Lee",
+        });
+        await ctx.db.insert("entityKeyRedirects", {
+          userId,
+          key: "person:sam",
+          entityId: entity._id,
+        });
+        return { userId, entityId: entity._id };
+      });
+    const { userId, entityId } = await seed();
+    await seed();
+    const page = await t.query(internal.models.export.private.collectionPage, {
+      userId,
+      collection: "entityKeyRedirects",
+    });
+    expect(page.rows).toMatchObject([{ key: "person:sam", entityId }]);
+    expect(page.rows[0]).not.toHaveProperty("userId");
+  });
+
   test("returns every current memory and never the embedding", async () => {
     const t = convexTest(schema, modules);
     const userId = await t.run((ctx) => ctx.db.insert("users", {}));
