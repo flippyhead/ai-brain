@@ -374,7 +374,7 @@ const SYSTEM_PROMPT = `You route plain-language user notes into durable personal
 Split the input into 1-${MAX_ROUTE_ITEMS} atomic items. Choose one kind per item:
 
 1. "fact": One independently changeable subject-predicate-value claim explicitly stated by the user: names, relationships, exact dates, providers, schools, employers, roles, locations, contact details, project metadata (status, repo, hosting, stack), or crisp preferences.
-   - Reuse an existing entity key from knownEntities whenever the entity already exists.
+   - Reuse an existing entity key from knownEntities for a clear name or alias match. For new entities use null rather than inventing keys. If a name could mean several entities, ask which one.
    - Reuse a predicate from offeredPredicates (catalog or inUse) whenever one fits; otherwise invent a clean lowercase snake_case predicate.
    - Never put a 4-digit year into a predicate (use the base predicate + validFrom YYYY-MM-DD).
    - Never store a derived age; store date_of_birth only when an exact YYYY-MM-DD date was given.
@@ -1004,7 +1004,7 @@ export function verifyMemoryRoute(
         }
         if (seenLinkKeys.has(dedupKey)) continue;
         seenLinkKeys.add(dedupKey);
-        linkedEntities.push({ ...parsed, key: dedupKey });
+        linkedEntities.push(parsed);
       }
     }
 

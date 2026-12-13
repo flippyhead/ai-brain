@@ -8,6 +8,7 @@ import { useMemo, useState } from "react";
 
 import {
   type DirectoryEntity,
+  duplicateLabels,
   type EntityKind,
   matchesEntityQuery,
 } from "../helpers";
@@ -35,6 +36,7 @@ export function PeopleDirectoryView() {
 
   const [kindFilter, setKindFilter] = useState<KindFilter>("person");
   const [searchQuery, setSearchQuery] = useState("");
+  const [duplicatesOnly, setDuplicatesOnly] = useState(false);
 
   const directory = useQuery(api.models.facts.public.listEntities, {});
 
@@ -67,21 +69,24 @@ export function PeopleDirectoryView() {
     return counts;
   }, [entities]);
 
+  const duplicates = useMemo(() => duplicateLabels(entities), [entities]);
   const filteredEntities = useMemo(() => {
     return entities.filter((entity) => {
+      if (duplicatesOnly && !duplicates.has(entity.id)) return false;
       if (kindFilter !== "all" && entity.kind !== kindFilter) return false;
       return matchesEntityQuery(entity, searchQuery);
     });
-  }, [entities, kindFilter, searchQuery]);
+  }, [entities, kindFilter, searchQuery, duplicates, duplicatesOnly]);
 
   const filteredUntracked = useMemo(() => {
-    if (kindFilter !== "person" && kindFilter !== "all") return [];
+    if (duplicatesOnly || (kindFilter !== "person" && kindFilter !== "all"))
+      return [];
     const q = searchQuery.trim().toLowerCase();
     if (!q) return untrackedPeople;
     return untrackedPeople.filter((person) =>
       person.name.toLowerCase().includes(q),
     );
-  }, [untrackedPeople, kindFilter, searchQuery]);
+  }, [untrackedPeople, kindFilter, searchQuery, duplicatesOnly]);
 
   const selectEntity = (id: Id<"entities">) => {
     router.replace(`/people?id=${encodeURIComponent(id)}`, { scroll: false });
@@ -148,8 +153,8 @@ export function PeopleDirectoryView() {
         <div>
           <h1 style={{ margin: 0 }}>People &amp; Entities</h1>
           <p style={{ margin: "4px 0 0", fontSize: 14, color: "#666" }}>
-            Everything your brain knows about a person, organization, or
-            project — structured facts, relationships, and notes.
+            Everything your brain knows about a person, organization, or project
+            — structured facts, relationships, and notes.
           </p>
         </div>
       </div>
@@ -200,7 +205,11 @@ export function PeopleDirectoryView() {
             {KIND_FILTERS.map((filter) => {
               const active = kindFilter === filter.value;
               const count = countsByKind[filter.value];
-              if (filter.value !== "person" && filter.value !== "all" && count === 0) {
+              if (
+                filter.value !== "person" &&
+                filter.value !== "all" &&
+                count === 0
+              ) {
                 return null;
               }
               return (
@@ -235,6 +244,47 @@ export function PeopleDirectoryView() {
               );
             })}
           </div>
+
+          {(duplicates.size > 0 || duplicatesOnly) && (
+            <div
+              style={{
+                padding: 12,
+                marginBottom: 12,
+                background: "#fff8e8",
+                color: "#754606",
+                borderRadius: 8,
+                fontSize: 13,
+              }}
+            >
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                  cursor: "pointer",
+                  fontWeight: 600,
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={duplicatesOnly}
+                  onChange={(event) => {
+                    setDuplicatesOnly(event.target.checked);
+                    if (event.target.checked) {
+                      setKindFilter("all");
+                      setSearchQuery("");
+                    }
+                  }}
+                />
+                Possible duplicates ({duplicates.size} profiles)
+              </label>
+              <div style={{ marginTop: 5, lineHeight: 1.4 }}>
+                {duplicates.size
+                  ? "Compare profiles before choosing Merge duplicate. A shared name can mean different people."
+                  : "No more matches to review."}
+              </div>
+            </div>
+          )}
 
           {/* Directory list */}
           {directory === undefined ? (
@@ -295,6 +345,19 @@ export function PeopleDirectoryView() {
                         </span>
                       )}
                     </div>
+                    {duplicates.has(entity.id) && (
+                      <div
+                        style={{
+                          fontSize: 12,
+                          color: "#855108",
+                          marginTop: 4,
+                          overflowWrap: "anywhere",
+                        }}
+                      >
+                        Shared name: {duplicates.get(entity.id)}
+                        {duplicatesOnly && <div>{entity.key}</div>}
+                      </div>
+                    )}
                     {entity.aliases.length > 0 && (
                       <div
                         style={{
@@ -327,10 +390,19 @@ export function PeopleDirectoryView() {
 
               {filteredEntities.length === 0 &&
                 filteredUntracked.length === 0 &&
-                !trimmedQuery && (
+                !trimmedQuery &&
+                !duplicatesOnly && (
                   <p style={{ color: "#666", fontSize: 14, margin: "8px 0" }}>
                     No {kindFilter === "all" ? "entities" : `${kindFilter}s`}{" "}
                     tracked yet.
+                  </p>
+                )}
+
+              {duplicatesOnly &&
+                duplicates.size > 0 &&
+                filteredEntities.length === 0 && (
+                  <p style={{ color: "#666", fontSize: 14 }}>
+                    No possible duplicates match these filters.
                   </p>
                 )}
 
@@ -352,8 +424,7 @@ export function PeopleDirectoryView() {
                   {filteredUntracked.map((person) => {
                     const isSelected =
                       selected?.type === "name" &&
-                      selected.name.toLowerCase() ===
-                        person.name.toLowerCase();
+                      selected.name.toLowerCase() === person.name.toLowerCase();
                     return (
                       <button
                         key={person.normalizedName}

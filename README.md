@@ -36,6 +36,17 @@ AI Brain uses a hybrid memory model:
 - `thoughts` store one coherent narrative decision, project state, commitment,
   or recurring pattern.
 
+In **People & Entities**, use **Possible duplicates** to compare profiles, then
+open the profile to keep and choose **Merge duplicate**. Check the direction
+before confirming. Old keys redirect to the surviving profile. A shared first
+name is a review hint, not permission to merge.
+
+For writes, reuse a known key or omit it. A unique name or stored alias within
+the account and entity kind resolves to the existing profile. When a name is
+ambiguous, use the intended profile's key, or a distinct key such as
+`person:sam-lee-school` for a different person. New keys derived just from the
+name (including underscore variants) are checked for duplicates too.
+
 Readable fact statements are generated from structured data for search and
 display; the typed value remains authoritative. The MCP server instructs
 capable clients to call `remember_fact` or `capture_thought` automatically for

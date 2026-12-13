@@ -152,6 +152,7 @@ describe("remember router pure pipeline", () => {
             thoughtType: "decision",
             linkedEntities: [
               { key: "project:horizon", kind: "project", name: "Horizon" },
+              { key: null, kind: "person", name: "Alex" },
             ],
             question: null,
             reason: null,
@@ -164,6 +165,7 @@ describe("remember router pure pipeline", () => {
 
     expect(steps).not.toBeNull();
     expect(steps).toHaveLength(2);
+    expect(steps![1]).not.toHaveProperty("plan.linkedEntities.1.key");
     expect(steps![0]).toMatchObject({
       status: "apply",
       plan: {
@@ -182,6 +184,7 @@ describe("remember router pure pipeline", () => {
         reviewAt: undefined,
         linkedEntities: [
           { key: "project:horizon", kind: "project", name: "Horizon" },
+          { kind: "person", name: "Alex" },
         ],
       },
     });

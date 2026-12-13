@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import {
+  duplicateLabels,
   formatFactValue,
   formatPredicate,
   matchesEntityQuery,
@@ -9,14 +10,43 @@ import {
 } from "./helpers";
 
 describe("entities UI helpers", () => {
+  test("flags shared aliases and names within kind, not surnames or partial strings", () => {
+    const profiles = [
+      {
+        id: "1",
+        canonicalName: "Julia Allen",
+        aliases: ["Julia"],
+        kind: "person",
+      },
+      { id: "2", canonicalName: "JULIA", aliases: [], kind: "person" },
+      { id: "3", canonicalName: "Jon Allen", aliases: [], kind: "person" },
+      { id: "4", canonicalName: "Julia", aliases: [], kind: "place" },
+      { id: "5", canonicalName: "North-Star", aliases: [], kind: "project" },
+      { id: "6", canonicalName: "North Star", aliases: [], kind: "project" },
+      { id: "7", canonicalName: "Julian", aliases: ["Julian"], kind: "person" },
+    ] as const;
+    expect([...duplicateLabels(profiles).keys()].sort()).toEqual([
+      "1",
+      "2",
+      "5",
+      "6",
+    ]);
+    const ranked = rankMergeCandidates(profiles[0], profiles);
+    expect(
+      ranked
+        .filter((item) => item.likelyDuplicate)
+        .map((item) => item.candidate.id),
+    ).toEqual(["2"]);
+  });
+
   test("formats predicates and typed fact values", () => {
     expect(formatPredicate("date_of_birth")).toBe("date of birth");
     expect(formatFactValue({ type: "date", value: "2009-05-12" })).toBe(
       "2009-05-12",
     );
-    expect(
-      formatFactValue({ type: "number", value: 182, unit: "lbs" }),
-    ).toBe("182 lbs");
+    expect(formatFactValue({ type: "number", value: 182, unit: "lbs" })).toBe(
+      "182 lbs",
+    );
     expect(formatFactValue({ type: "boolean", value: true })).toBe("Yes");
     expect(
       formatFactValue({
