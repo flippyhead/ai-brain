@@ -83,6 +83,7 @@ export function EntityProfilePanel({
     setEditing(false);
     setShowMerge(false);
     setMergeOtherId("");
+    setMergeDirection("absorb_other");
     setErrorMessage(null);
     setStatusMessage(null);
   }, [selectionKey]);

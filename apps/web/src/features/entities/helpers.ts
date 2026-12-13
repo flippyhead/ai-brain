@@ -1,4 +1,7 @@
-export type EntityKind = "person" | "organization" | "project" | "place" | "other";
+import { normalizeEntityText } from "@repo/db/convex/models/facts/entityMatch";
+
+export type EntityKind =
+  "person" | "organization" | "project" | "place" | "other";
 
 export interface DirectoryEntity {
   id: string;
@@ -81,46 +84,71 @@ export function matchesEntityQuery(
   return entity.aliases.some((alias) => alias.toLowerCase().includes(query));
 }
 
-function tokenizeName(name: string): string[] {
-  return name
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter((token) => token.length >= 2);
+type Profile = Pick<DirectoryEntity, "id" | "kind" | "canonicalName"> & {
+  aliases: readonly string[];
+};
+
+export function duplicateLabels(
+  profiles: readonly Profile[],
+): Map<string, string> {
+  const firstByName = new Map<string, string>();
+  const shortNames = new Map<string, string>();
+  const labels = new Map<string, string>();
+  for (const profile of profiles) {
+    const canonical = normalizeEntityText(profile.canonicalName);
+    if (
+      profile.kind === "person" &&
+      canonical.length >= 3 &&
+      !canonical.includes(" ")
+    ) {
+      shortNames.set(canonical, profile.id);
+    }
+    for (const name of [profile.canonicalName, ...profile.aliases]) {
+      const normalized = normalizeEntityText(name);
+      if (!normalized) continue;
+      const key = `${profile.kind}:${normalized}`;
+      const first = firstByName.get(key);
+      if (!first) firstByName.set(key, profile.id);
+      else if (first !== profile.id) {
+        labels.set(first, name);
+        labels.set(profile.id, name);
+      }
+    }
+  }
+  for (const profile of profiles) {
+    if (profile.kind !== "person") continue;
+    const [first, rest] = normalizeEntityText(profile.canonicalName).split(" ");
+    const shortId = first && rest && shortNames.get(first);
+    if (!shortId) continue;
+    if (!labels.has(shortId)) labels.set(shortId, first);
+    if (!labels.has(profile.id)) labels.set(profile.id, first);
+  }
+  return labels;
 }
 
 /**
  * Ranks same-kind merge candidates for `entity`, putting likely duplicates
- * (shared name tokens or substring matches like "Odin" <-> "Odin Brown") first.
+ * (shared names, aliases, or a standalone first name) first.
  */
-export function rankMergeCandidates<
-  T extends Pick<DirectoryEntity, "id" | "kind" | "canonicalName" | "aliases">,
->(
-  entity: Pick<DirectoryEntity, "id" | "kind" | "canonicalName" | "aliases">,
+export function rankMergeCandidates<T extends Profile>(
+  entity: Profile,
   allEntities: readonly T[],
 ): Array<{ candidate: T; likelyDuplicate: boolean }> {
-  const myNames = [entity.canonicalName, ...entity.aliases].map((s) =>
-    s.toLowerCase().trim(),
+  const myNames = new Set(
+    [entity.canonicalName, ...entity.aliases].map(normalizeEntityText),
   );
-  const myTokens = new Set(myNames.flatMap(tokenizeName));
 
   const scored = allEntities
     .filter((other) => other.id !== entity.id && other.kind === entity.kind)
     .map((candidate) => {
-      const otherNames = [candidate.canonicalName, ...candidate.aliases].map(
-        (s) => s.toLowerCase().trim(),
+      const exact = [candidate.canonicalName, ...candidate.aliases].some(
+        (name) => myNames.has(normalizeEntityText(name)),
       );
-      let score = 0;
-      for (const a of myNames) {
-        for (const b of otherNames) {
-          if (!a || !b) continue;
-          if (a === b) score += 10;
-          else if (a.includes(b) || b.includes(a)) score += 5;
-        }
-      }
-      const otherTokens = new Set(otherNames.flatMap(tokenizeName));
-      for (const token of myTokens) {
-        if (otherTokens.has(token)) score += 3;
-      }
+      const score = exact
+        ? 2
+        : duplicateLabels([entity, candidate]).size
+          ? 1
+          : 0;
       return { candidate, score, likelyDuplicate: score > 0 };
     });
 

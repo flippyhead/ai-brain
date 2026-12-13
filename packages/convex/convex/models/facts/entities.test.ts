@@ -67,8 +67,8 @@ describe("people and entities web queries and mutations", () => {
     const resolve = (key?: string) =>
       t.run((ctx) => resolveEntity(ctx, userId, { ...person, key }));
     const original = await resolve("person:sam");
-    const second = await resolve("person:sam-lee");
-    const survivor = await resolve("person:sam_lee");
+    const second = await resolve("person:sam-office");
+    const survivor = await resolve("person:sam-home");
     for (const [source, target] of [
       [original, second],
       [second, survivor],
@@ -110,6 +110,73 @@ describe("people and entities web queries and mutations", () => {
     expect((await resolve())._id).toBe(first._id);
     expect((await resolve("person:sam-school"))._id).not.toBe(first._id);
     await expect(resolve()).rejects.toThrow("Several entities");
+  });
+
+  test.each(["person", "organization", "project", "place", "other"] as const)(
+    "reuses a unique %s alias or normalized name, scoped to account and kind",
+    async (kind) => {
+      const brain = convexTest(schema, modules);
+      const userId = await brain.run((ctx) => ctx.db.insert("users", {}));
+      const otherId = await brain.run((ctx) => ctx.db.insert("users", {}));
+      const original = await brain.run((ctx) =>
+        resolveEntity(ctx, userId, {
+          kind,
+          name: "North Star",
+          key: `${kind}:legacy`,
+          aliases: ["Polaris"],
+        }),
+      );
+      for (const selector of [
+        { name: "POLARIS" },
+        { name: "Polaris", key: `${kind}:polaris` },
+        { name: "North Star", key: `${kind}:north_star` },
+      ]) {
+        const resolved = await brain.run((ctx) =>
+          resolveEntity(ctx, userId, { kind, ...selector }),
+        );
+        expect(resolved._id).toBe(original._id);
+      }
+      const other = await brain.run((ctx) =>
+        resolveEntity(ctx, otherId, { kind, name: "Polaris" }),
+      );
+      expect(other._id).not.toBe(original._id);
+      const different = await brain.run((ctx) =>
+        resolveEntity(ctx, userId, {
+          kind: kind === "person" ? "place" : "person",
+          name: "Polaris",
+        }),
+      );
+      expect(different._id).not.toBe(original._id);
+    },
+  );
+
+  test("does not guess when an incoming alias names a profile or a nickname is shared", async () => {
+    const brain = convexTest(schema, modules);
+    const userId = await brain.run((ctx) => ctx.db.insert("users", {}));
+    const resolve = (name: string, aliases: string[] = [], key?: string) =>
+      brain.run((ctx) =>
+        resolveEntity(ctx, userId, { name, aliases, key, kind: "person" }),
+      );
+    await resolve("Julia");
+    await expect(
+      resolve("Julia Allen", ["Julia"], "person:julia_allen"),
+    ).rejects.toThrow(/explicit key/);
+    const first = await resolve("Alex West", ["Alex"]);
+    await resolve("Alex East", ["Alex"]);
+    await expect(resolve("Alex")).rejects.toThrow(/explicit key/);
+    expect((await resolve("Alex", [], first.key))._id).toBe(first._id);
+    expect(
+      await brain.run((ctx) => ctx.db.query("entities").collect()),
+    ).toHaveLength(3);
+  });
+
+  test("a generated key alone cannot override an unrelated name", async () => {
+    const brain = convexTest(schema, modules);
+    const userId = await brain.run((ctx) => ctx.db.insert("users", {}));
+    const resolve = (name: string) =>
+      brain.run((ctx) => resolveEntity(ctx, userId, { kind: "project", name }));
+    await resolve("A+B");
+    await expect(resolve("A B")).rejects.toThrow(/explicit key/);
   });
 
   test("lists entities with activity counts and discovers untracked people", async () => {

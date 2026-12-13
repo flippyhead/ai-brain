@@ -165,24 +165,53 @@ export async function resolveEntity(
   const normalizedName = normalizeEntityName(canonicalName);
   const key = normalizeEntityKey(selector.key, selector.kind, canonicalName);
   const incomingAliases = normalizeAliases(selector.aliases, canonicalName);
-  const matches =
-    selector.key === undefined
-      ? await ctx.db
-          .query("entities")
-          .withIndex("by_userId_kind_normalizedName", (query) =>
-            query
-              .eq("userId", userId)
-              .eq("kind", selector.kind)
-              .eq("normalizedName", normalizedName),
-          )
-          .take(2)
-      : [];
-  if (matches.length > 1) {
-    throw new Error(
-      `Several entities are named "${canonicalName}"; supply an explicit key`,
+  const keyed = await findEntity(ctx, userId, { key });
+  let existing = keyed;
+  const nameDerived =
+    key.replaceAll("_", "-") ===
+    `${selector.kind}:${slugifyEntityName(canonicalName)}`;
+  if (!selector.key || (!keyed && nameDerived)) {
+    const candidates = await ctx.db
+      .query("entities")
+      .withIndex("by_userId_kind_normalizedName", (query) =>
+        query.eq("userId", userId).eq("kind", selector.kind),
+      )
+      .take(ENTITY_ALIAS_SCAN_LIMIT + 1);
+    if (candidates.length > ENTITY_ALIAS_SCAN_LIMIT) {
+      throw new Error(
+        "Too many profiles to check aliases safely; supply an explicit key",
+      );
+    }
+    const matches = candidates.filter(
+      (candidate) =>
+        candidate.normalizedName === normalizedName ||
+        candidate.normalizedAliases.includes(normalizedName),
     );
+    if (
+      matches.length > 1 ||
+      (keyed && matches[0] && keyed._id !== matches[0]._id)
+    ) {
+      throw new Error(
+        `Several entities match "${canonicalName}"; supply an explicit key`,
+      );
+    }
+    if (keyed && !matches.length) {
+      throw new Error(
+        `The generated key for "${canonicalName}" is already in use; supply an explicit key`,
+      );
+    }
+    existing = matches[0] ?? keyed;
+    if (
+      !existing &&
+      candidates.some((candidate) =>
+        incomingAliases.normalizedAliases.includes(candidate.normalizedName),
+      )
+    ) {
+      throw new Error(
+        `An alias for "${canonicalName}" names another profile; supply its explicit key or a distinct key for a namesake`,
+      );
+    }
   }
-  const existing = matches[0] ?? (await findEntity(ctx, userId, { key }));
 
   if (existing) {
     if (existing.kind !== selector.kind) {
@@ -195,7 +224,11 @@ export async function resolveEntity(
     incomingAliases.normalizedAliases.forEach((alias, index) =>
       aliasMap.set(alias, incomingAliases.aliases[index] ?? alias),
     );
-    if (existing.normalizedName !== normalizedName) {
+    aliasMap.delete(existing.normalizedName);
+    if (
+      existing.normalizedName !== normalizedName &&
+      !aliasMap.has(normalizedName)
+    ) {
       aliasMap.set(normalizedName, canonicalName);
     }
     const updatedAt = Date.now();
