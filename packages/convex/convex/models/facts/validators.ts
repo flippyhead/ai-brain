@@ -57,6 +57,7 @@ export const factOperation = v.union(
   v.literal("noop"),
   v.literal("superseded"),
   v.literal("corrected"),
+  v.literal("end_scheduled"),
 );
 
 export const factValue = v.union(
@@ -77,6 +78,30 @@ export const factStatus = v.union(
   v.literal("superseded"),
   v.literal("retracted"),
 );
+
+/**
+ * How a fact was ended or retracted with no replacement, and the fields that
+ * overwrote, so it can be undone. Absent on every other fact.
+ */
+export const factEnding = v.object({
+  kind: v.union(v.literal("ended"), v.literal("retracted")),
+  recordedAt: v.number(),
+  previousValidFrom: v.optional(v.number()),
+  previousValidTo: v.optional(v.number()),
+  previousChangeReason: v.optional(v.string()),
+});
+
+/** Result of `endFact` and `retractFact`. */
+export const factEndingResult = v.object({
+  factId: v.id("facts"),
+  statement: v.string(),
+  outcome: v.union(
+    v.literal("ended"),
+    v.literal("end_scheduled"),
+    v.literal("retracted"),
+  ),
+  endsOn: v.optional(v.string()),
+});
 
 export const entityFields = {
   userId: v.id("users"),
@@ -122,6 +147,7 @@ export const factFields = {
   supersededBy: v.optional(v.id("facts")),
   supersedes: v.optional(v.array(v.id("facts"))),
   changeReason: v.optional(v.string()),
+  ending: v.optional(factEnding),
   domains: v.optional(v.array(v.string())),
   reviewAt: v.optional(v.number()),
   updatedAt: v.optional(v.number()),

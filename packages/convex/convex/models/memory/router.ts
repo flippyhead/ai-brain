@@ -44,7 +44,7 @@ export const ANTHROPIC_API_VERSION = "2023-06-01";
 
 export const MAX_ROUTE_ITEMS = 5;
 export const MAX_ROUTE_ENTITIES = 20;
-export const MAX_ROUTE_FACTS = 20;
+export const MAX_ROUTE_FACTS = 30;
 export const MAX_ROUTE_THOUGHTS = 12;
 export const MAX_ABOUT_CHARS = 200;
 const REQUEST_TIMEOUT_MS = 25_000;
@@ -75,6 +75,9 @@ export type RememberDisposition =
   | "duplicate"
   | "superseded"
   | "corrected"
+  | "ended"
+  | "end_scheduled"
+  | "retracted"
   | "needs_confirmation"
   | "refused"
   | "skipped";
@@ -99,6 +102,8 @@ export type RememberOutcomeItem = {
   reason?: string;
   rule?: MemoryRuleCode;
   question?: string;
+  /** Last day an ended fact holds (YYYY-MM-DD), when the user gave one. */
+  endsOn?: string;
 };
 
 export type RememberOutcome = {
@@ -181,6 +186,13 @@ export type RouterFact = {
   subjectKind: EntityKind;
   predicate: string;
   domains: string[];
+  /** YYYY-MM-DD, when the fact already has a stated end. */
+  endsOn?: string;
+  /**
+   * Other current facts with the same subject and predicate, shown to the
+   * model or not. Ending one of several has to say which.
+   */
+  siblings?: Array<{ id: string; statement: string }>;
 };
 
 export type RouterThought = {
@@ -258,7 +270,10 @@ export const ROUTER_JSON_SCHEMA = {
         type: "object",
         additionalProperties: false,
         properties: {
-          kind: { type: "string", enum: ["fact", "thought", "ask", "skip"] },
+          kind: {
+            type: "string",
+            enum: ["fact", "thought", "end", "retract", "ask", "skip"],
+          },
           domains: { type: "array", items: { type: "string" } },
           reviewAt: { type: ["string", "null"] },
           validFrom: { type: ["string", "null"] },
@@ -349,6 +364,9 @@ export const ROUTER_JSON_SCHEMA = {
           question: { type: ["string", "null"] },
           reason: { type: ["string", "null"] },
           citedId: { type: ["string", "null"] },
+          // End / retract: a plain string ("" otherwise), because each
+          // nullable field adds to a schema already near the compile limit.
+          endQuote: { type: "string" },
         },
         required: [
           "kind",
@@ -368,6 +386,7 @@ export const ROUTER_JSON_SCHEMA = {
           "question",
           "reason",
           "citedId",
+          "endQuote",
         ],
       },
     },
@@ -397,6 +416,21 @@ Split the input into 1-${MAX_ROUTE_ITEMS} atomic items. Choose one kind per item
 3. "ask": Ambiguous, contradictory, or missing-grounding item that needs user clarification before storing. Keep question to one concise sentence. Never ask for confirmation on clear user_stated or user_confirmed facts.
 
 4. "skip": Small talk, transient chatter, speculative ideas just being brainstormed, credentials/secrets, or information already fully captured in existingFacts or existingThoughts (cite its exact id in citedId when skipping a duplicate).
+
+5. "end": An existing fact WAS true and has stopped or will stop, and the note gives no new value for it ("I no longer work at Acme", "I don't have a dentist any more", "my lease ends June 30").
+   - citedId: the exact id of the one existingFacts entry it ends. Never a thought id.
+   - endQuote: the note's own words saying so, copied exactly.
+   - validTo: the last day it holds as YYYY-MM-DD, only when the note gives an exact day or one computable from currentDateUtc ("yesterday", "June 30"). Future dates are allowed. "I no longer work at Acme" gives no day: use null, not today. Never estimate a day from "last week" or "last spring".
+   - changeReason: a short reason in the user's terms, including any vague timing.
+
+6. "retract": An existing fact was NEVER true and the note gives no correct value ("that's wrong, I was never allergic to nuts"). Same citedId, endQuote and changeReason as "end"; validTo null.
+
+Ending and retracting:
+- If the note gives the new or correct value, return only a "fact" with changeKind; storing it retires the old one. Do not also return "end" or "retract".
+- Never end or retract a fact because a new statement leaves it out. "I play chess and tennis" says nothing about a stored hobby of running.
+- If more than one existing fact could be meant, return "ask" naming the choices. When the user has several values for one predicate, end only the one the note names; end several only when the note clearly covers them all, one item each.
+- If no existing fact matches, do not use "end" or "retract". Store the statement as a "fact" or "thought" if it is durable, otherwise "skip".
+- Give endQuote as "" for every other kind.
 
 Who the user is:
 - The knownEntities entry with isMe true is the user. "I", "me", "my", "mine" and "myself" mean that entity: use its key wherever the user is the subject or the entity value of a fact, whether or not the note says their name. Never pick or create a different person for the user.
@@ -434,6 +468,7 @@ export function buildRouterUserMessage(context: MemoryRouterContext): string {
         statement: truncate(f.statement, 240),
         predicate: f.predicate,
         domains: f.domains,
+        ...(f.endsOn ? { endsOn: f.endsOn } : {}),
       })),
       existingThoughts: context.thoughts
         .slice(0, MAX_ROUTE_THOUGHTS)
@@ -552,8 +587,21 @@ export type VerifiedThoughtPlan = {
   linkedEntities: EntitySelector[];
 };
 
+export type VerifiedEndingPlan = Ending<"end"> | Ending<"retract">;
+
+type Ending<Kind> = {
+  kind: Kind;
+  factId: string;
+  reason: string;
+  /** YYYY-MM-DD. Only for "end", and only when the note gave a day. */
+  endsOn?: string;
+};
+
 export type VerifiedRouteStep =
-  | { status: "apply"; plan: VerifiedFactPlan | VerifiedThoughtPlan }
+  | {
+      status: "apply";
+      plan: VerifiedFactPlan | VerifiedThoughtPlan | VerifiedEndingPlan;
+    }
   | { status: "outcome"; outcome: RememberOutcomeItem };
 
 function parseOptionalValidityDate(
@@ -732,6 +780,182 @@ function askWhoTheUserIs(
   };
 }
 
+const words = (text: string) =>
+  text
+    .normalize("NFKC")
+    .toLocaleLowerCase("en-US")
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
+
+/** Whether `quote` is at least two consecutive words of the note. */
+function isQuotedFrom(quote: unknown, note: string): boolean {
+  if (typeof quote !== "string") return false;
+  const quoted = words(quote);
+  return (
+    quoted.length >= 2 &&
+    ` ${words(note).join(" ")} `.includes(` ${quoted.join(" ")} `)
+  );
+}
+
+const FILLER_WORDS = new Set(
+  "a an and any are at for from had has her his in is my not of on or our that the this to was with".split(
+    " ",
+  ),
+);
+
+/** The value half of a generated statement, "Subject — label: value." */
+function valueWords(statement: string): string[] {
+  const claim = statement.slice(statement.indexOf(" — ") + 1);
+  return words(claim.slice(claim.indexOf(": ") + 1)).filter(
+    (word) => !FILLER_WORDS.has(word),
+  );
+}
+
+/** Whether the note names this fact's value, by a word `other` does not share. */
+function noteNames(note: string, statement: string, other = ""): boolean {
+  const said = new Set(words(note));
+  const shared = new Set(valueWords(other));
+  return valueWords(statement).some(
+    (word) => !shared.has(word) && said.has(word),
+  );
+}
+
+/**
+ * Words that say something stopped or was wrong. Only a backstop against
+ * ending a fact the note merely leaves out: a note with none of these that
+ * does not name the value either is answered with a question.
+ */
+const ENDING_CUE =
+  /n['’]t\b|\b((do|does|did|is|was|are|have|has|had)nt|no|not|never|without|any ?more|stop\w*|quit\w*|left|leav\w+|end(s|ed|ing)?|until|till|through|used to|former(ly)?|ex|wrong|incorrect|mistake\w*|false|untrue|cancel\w*|finish\w*|g[ia]v(e|en|ing) up|sold|sell\w*|mov(e|ed|ing)|died|dead|passed away|retir\w+|divorc\w*|separat\w*|broke|split|clos\w+|expir\w*|laps\w*|resign\w*|fired|laid off|drop\w*|switch\w*|over|done|gone|lost|last day)\b/i;
+
+const COUNT = "(\\d+|a|one|two|three|four|five|six|seven|eight|nine|ten)";
+
+/**
+ * Whether the note pins down a day. The model tends to fill in today, or a
+ * guess for "last week", when it does not; only a date the user gave is kept.
+ */
+const STATES_A_DAY = new RegExp(
+  `\\d|\\b(today|tonight|yesterday|tomorrow|this (morning|afternoon|evening)|(mon|tues|wednes|thurs|fri|satur|sun)day|end of|last day of|${COUNT} (days?|weeks?) (ago|from now)|in ${COUNT} (days?|weeks?))\\b`,
+  "i",
+);
+
+/** Words that put an ending ahead of now, so it must not take effect yet. */
+const NOT_YET =
+  /['’]ll\b|\b(will|going to|gonna|about to|soon|next|upcoming|ends|expires|leaving|until|till)\b/i;
+
+/**
+ * Checks an "end" or "retract" item. The model only proposes: the fact must be
+ * one it was shown, the note must contain the words it relies on, and when the
+ * user holds several values of the same kind the note has to say which.
+ */
+function verifyEnding(
+  kind: "end" | "retract",
+  item: Record<string, unknown>,
+  context: MemoryRouterContext,
+  retiredIds: ReadonlySet<string>,
+): VerifiedRouteStep {
+  const unclear = (
+    reason: string,
+    extra: Partial<RememberOutcomeItem> = {},
+  ): VerifiedRouteStep => ({
+    status: "outcome",
+    outcome: {
+      kind: "fact",
+      disposition: "needs_confirmation",
+      domains: [],
+      links: [],
+      rule: "unclear_ending",
+      reason,
+      ...extra,
+    },
+  });
+  const verb = kind === "end" ? "ended" : "retracted";
+
+  if (context.sourceType === "assistant_commitment") {
+    return unclear(
+      `Only the user's own statement can mark a fact as ${verb}; nothing was changed`,
+    );
+  }
+  const citedId = typeof item.citedId === "string" ? item.citedId.trim() : "";
+  const fact = context.facts
+    .slice(0, MAX_ROUTE_FACTS)
+    .find((candidate) => candidate.id === citedId);
+  if (!fact) {
+    return unclear(
+      `No stored fact clearly matches this, so nothing was ${verb}`,
+      { rule: "unknown_citation" },
+    );
+  }
+  const found = {
+    id: fact.id,
+    citation: `fact:${fact.id}`,
+    statement: fact.statement,
+  };
+  const note = context.about
+    ? `${context.about}\n${context.content}`
+    : context.content;
+  if (
+    !isQuotedFrom(item.endQuote, context.content) ||
+    !(ENDING_CUE.test(String(item.endQuote)) || noteNames(note, fact.statement))
+  ) {
+    return unclear(
+      `The note does not clearly say this fact ${kind === "end" ? "ended" : "was wrong"}`,
+      {
+        ...found,
+        question: `Should "${fact.statement}" be marked as ${kind === "end" ? "no longer true" : "never true"}?`,
+      },
+    );
+  }
+  const rivals = (fact.siblings ?? []).filter(
+    (other) =>
+      !retiredIds.has(other.id) &&
+      !noteNames(note, fact.statement, other.statement),
+  );
+  if (rivals.length > 0) {
+    const choices = [fact, ...rivals]
+      .map((choice) => `"${choice.statement}" (fact:${choice.id})`)
+      .join(", ");
+    return unclear("More than one stored fact could be meant", {
+      question: `Which one ${kind === "end" ? "ended" : "was wrong"}: ${choices}?`,
+    });
+  }
+
+  const quote = String(item.endQuote).trim();
+  const proposedEnd =
+    kind === "end" && typeof item.validTo === "string" && item.validTo.trim()
+      ? item.validTo.trim()
+      : undefined;
+  const parsedEnd = parseOptionalValidityDate(proposedEnd, "validTo");
+  if (!parsedEnd.ok) return unclear(parsedEnd.reason, found);
+  const endsOn = STATES_A_DAY.test(note) ? proposedEnd : undefined;
+  if (
+    kind === "end" &&
+    endsOn === undefined &&
+    (NOT_YET.test(quote) || (parsedEnd.ms ?? 0) > context.now)
+  ) {
+    return unclear("The note says this will end but not on which day", {
+      ...found,
+      question: `What is the last day "${fact.statement}" will be true?`,
+    });
+  }
+  // The user's words keep vague timing ("last week") that has no exact date.
+  const reason =
+    typeof item.changeReason === "string" &&
+    item.changeReason.trim() &&
+    endsOn === proposedEnd
+      ? item.changeReason.trim()
+      : quote;
+  return {
+    status: "apply",
+    plan: {
+      kind,
+      factId: fact.id,
+      reason: truncate(reason, 500),
+      ...(endsOn === undefined ? {} : { endsOn }),
+    },
+  };
+}
+
 export function verifyMemoryRoute(
   raw: unknown,
   context: MemoryRouterContext,
@@ -752,12 +976,56 @@ export function verifyMemoryRoute(
     inUseByKind.set(offer.kind, new Set(offer.inUse));
   }
 
+  // Every fact this route retires, so "I sold both cars" is not asked which.
+  const retiredIds = new Set<string>();
+  for (const rawItem of items as unknown[]) {
+    const { kind, citedId } = (rawItem ?? {}) as Record<string, unknown>;
+    if ((kind === "end" || kind === "retract") && typeof citedId === "string") {
+      retiredIds.add(citedId.trim());
+    }
+  }
+
+  /** A single new value in this route for the same thing `ending` retires. */
+  const findReplacement = (ending: Record<string, unknown>) => {
+    const cited = context.facts.find((fact) => fact.id === ending.citedId);
+    const subjectKey = context.entities.find(
+      (entity) => entity.id === cited?.subjectEntityId,
+    )?.key;
+    // One of several values: the others show a new value replaces nothing.
+    if (!cited || !subjectKey || cited.siblings?.length) return undefined;
+    return (items as Array<Record<string, unknown> | null>).find(
+      (other) =>
+        other?.kind === "fact" &&
+        other.cardinality !== "multiple" &&
+        other.predicate === cited.predicate &&
+        parseEntitySelector(other.subject, knownByKey)?.key === subjectKey,
+    );
+  };
+  // Storing the new value already retires the old one, so the ending is
+  // dropped. What it says about the old value, that it was never true, is kept.
+  const redundant = new Set<unknown>();
+  const corrections = new Set<unknown>();
+  for (const rawItem of items as Array<Record<string, unknown> | null>) {
+    if (rawItem?.kind !== "end" && rawItem?.kind !== "retract") continue;
+    const replacement = findReplacement(rawItem);
+    if (!replacement) continue;
+    redundant.add(rawItem);
+    if (rawItem.kind === "retract") corrections.add(replacement);
+  }
+
   const steps: VerifiedRouteStep[] = [];
 
   for (const rawItem of items) {
     if (!rawItem || typeof rawItem !== "object") return null;
-    const item = rawItem as Record<string, unknown>;
+    if (redundant.has(rawItem)) continue;
+    const item: Record<string, unknown> = corrections.has(rawItem)
+      ? { ...rawItem, changeKind: "corrected" }
+      : (rawItem as Record<string, unknown>);
     const kind = item.kind;
+    if (kind === "end" || kind === "retract") {
+      steps.push(verifyEnding(kind, item, context, retiredIds));
+      continue;
+    }
     if (
       kind !== "fact" &&
       kind !== "thought" &&
@@ -1000,8 +1268,18 @@ export function verifyMemoryRoute(
 
       const inCatalog = catalogPredicate(subject.kind, predicate) !== null;
       const inUse = inUseByKind.get(subject.kind)?.has(predicate) ?? false;
-      const cardinality =
-        item.cardinality === "single" || item.cardinality === "multiple"
+      // Values already held side by side prove this allows several. Storing
+      // one more as "single" would retire every one the note left out.
+      const holdsSeveral = context.facts.some(
+        (fact) =>
+          fact.predicate === predicate &&
+          (fact.siblings?.length ?? 0) > 0 &&
+          context.entities.find((e) => e.id === fact.subjectEntityId)?.key ===
+            subject.key,
+      );
+      const cardinality = holdsSeveral
+        ? "multiple"
+        : item.cardinality === "single" || item.cardinality === "multiple"
           ? item.cardinality
           : undefined;
       const changeKind =
@@ -1155,6 +1433,18 @@ export function buildRememberSummary(
     }
     parts.push(`Saved ${labels.join(" and ")}`);
   }
+  let retired = 0;
+  for (const [disposition, describe] of [
+    ["ended", (count: string) => `marked ${count} as ended`],
+    ["end_scheduled", (count: string) => `set an end date on ${count}`],
+    ["retracted", (count: string) => `retracted ${count} as wrong`],
+  ] as const) {
+    const count = items.filter((i) => i.disposition === disposition).length;
+    if (count > 0) {
+      retired += count;
+      parts.push(describe(`${count} ${count === 1 ? "fact" : "facts"}`));
+    }
+  }
   if (duplicates.length > 0) {
     parts.push(
       `${duplicates.length} already stored`,
@@ -1168,7 +1458,12 @@ export function buildRememberSummary(
   if (refused.length > 0) {
     parts.push(`${refused.length} refused by memory rules`);
   }
-  if (skipped.length > 0 && saved.length === 0 && duplicates.length === 0) {
+  if (
+    skipped.length > 0 &&
+    saved.length === 0 &&
+    duplicates.length === 0 &&
+    retired === 0
+  ) {
     parts.push("nothing durable to store");
   }
 

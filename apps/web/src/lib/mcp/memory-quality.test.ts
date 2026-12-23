@@ -1748,6 +1748,73 @@ describe("MCP memory quality contract", () => {
     }
   });
 
+  test("end_fact, retract_fact, and restore_fact say what happened and how to undo it", async () => {
+    const statement = "Dana Reyes — lease: 12 Elm Street.";
+    convexMocks.mutation
+      .mockResolvedValueOnce({
+        factId: "f1",
+        statement,
+        outcome: "end_scheduled",
+        endsOn: "2026-06-30",
+      })
+      .mockResolvedValueOnce({ factId: "f1", statement, outcome: "retracted" })
+      .mockResolvedValueOnce({ factId: "f1", statement })
+      .mockRejectedValueOnce(new ConvexError("Fact not found"));
+    const server = createMcpServer("test-convex-auth-token");
+    const client = new Client({ name: "memory-quality-test", version: "1" });
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair();
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const result = await client.callTool({ name, arguments: args });
+      return {
+        isError: result.isError === true,
+        text: (result.content as Array<{ text: string }>)[0]!.text,
+      };
+    };
+
+    try {
+      await Promise.all([
+        server.connect(serverTransport),
+        client.connect(clientTransport),
+      ]);
+      const ended = await call("end_fact", {
+        factId: "f1",
+        reason: "Moving out",
+        endedOn: "2026-06-30",
+      });
+      expect(convexMocks.mutation.mock.lastCall?.[1]).toEqual({
+        factId: "f1",
+        reason: "Moving out",
+        endsOn: "2026-06-30",
+      });
+      expect(ended.text).toContain("stays current through 2026-06-30");
+      expect(ended.text).toContain("restore_fact");
+      const retracted = await call("retract_fact", {
+        factId: "f1",
+        reason: "Never lived there",
+      });
+      expect(retracted.text).toContain("withheld from recall and history");
+      const restored = await call("restore_fact", { factId: "f1" });
+      expect(restored.text).toContain("restored to current");
+      expect(await call("restore_fact", { factId: "f2" })).toEqual({
+        isError: true,
+        text: "Fact not found",
+      });
+      // A made-up calendar date never reaches the backend.
+      convexMocks.mutation.mockClear();
+      const bad = await call("end_fact", {
+        factId: "f1",
+        reason: "Moving out",
+        endedOn: "2026-02-30",
+      });
+      expect(bad.isError).toBe(true);
+      expect(convexMocks.mutation).not.toHaveBeenCalled();
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   test("manage_identity forwards the choice, and unlinked-me errors stay readable", async () => {
     const candidates = [
       { id: "e1", key: "person:dana", name: "Dana", aliases: [], facts: [] },

@@ -53,6 +53,9 @@ function isFirstPerson(text: string): boolean {
   return /\b(i|me|my|mine|myself|we|us|our|ours)\b/i.test(text);
 }
 
+/** Sibling values looked up per fact offered to the router. */
+const MAX_SIBLINGS = 20;
+
 export async function readAccountDomains(
   ctx: {
     db: {
@@ -152,6 +155,75 @@ export const updateAccountDomains = internalMutation({
     }
 
     return { domains: next, added, removed };
+  },
+});
+
+/**
+ * The stored facts the router is shown: up to `maxSimilar` of `similarIds`,
+ * then `ids`, keeping only this account's facts that are in effect. Each
+ * carries the other values current for its subject and predicate, so ending one
+ * of several can be checked even when the rest were not shown.
+ */
+export const describeRouterFacts = internalQuery({
+  args: {
+    userId: v.id("users"),
+    similarIds: v.array(v.id("facts")),
+    maxSimilar: v.number(),
+    ids: v.array(v.id("facts")),
+    activeAt: v.number(),
+  },
+  handler: async (ctx, args): Promise<RouterFact[]> => {
+    const shown: RouterFact[] = [];
+    const candidates = [
+      ...args.similarIds.map((id) => ({ id, max: args.maxSimilar })),
+      ...args.ids.map((id) => ({ id, max: MAX_ROUTE_FACTS })),
+    ];
+    for (const { id, max } of candidates) {
+      if (shown.length >= max || shown.some((fact) => fact.id === id)) continue;
+      const fact = await ctx.db.get(id);
+      if (
+        !fact ||
+        fact.userId !== args.userId ||
+        !isFactRetrievable(fact, false, args.activeAt)
+      ) {
+        continue;
+      }
+      const [subject, sameKind] = await Promise.all([
+        ctx.db.get(fact.subjectEntityId),
+        ctx.db
+          .query("facts")
+          .withIndex("by_userId_subject_predicate_status", (q) =>
+            q
+              .eq("userId", args.userId)
+              .eq("subjectEntityId", fact.subjectEntityId)
+              .eq("predicate", fact.predicate)
+              .eq("status", "current"),
+          )
+          .take(MAX_SIBLINGS),
+      ]);
+      shown.push({
+        id: fact._id as string,
+        statement: fact.statement,
+        subjectEntityId: fact.subjectEntityId as string,
+        subjectKind: subject?.kind ?? "other",
+        predicate: fact.predicate,
+        domains: fact.domains ?? [],
+        ...(fact.validTo === undefined
+          ? {}
+          : { endsOn: new Date(fact.validTo).toISOString().slice(0, 10) }),
+        siblings: sameKind
+          .filter(
+            (other) =>
+              other._id !== fact._id &&
+              isFactRetrievable(other, false, args.activeAt),
+          )
+          .map((other) => ({
+            id: other._id as string,
+            statement: other.statement,
+          })),
+      });
+    }
+    return shown;
   },
 });
 

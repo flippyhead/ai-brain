@@ -6,6 +6,7 @@ import { useMutation, useQuery } from "convex/react";
 import { useEffect, useState } from "react";
 
 import { ThoughtCard } from "@/features/thoughts/components/ThoughtCard";
+import { factStatusLabel } from "@/lib/fact-status";
 
 import {
   type DirectoryEntity,
@@ -769,7 +770,8 @@ export function EntityProfilePanel({
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               {profile.subjectFacts.map((fact) => {
-                const isHistorical = fact.status !== "current";
+                const status = factStatusLabel(fact);
+                const isHistorical = status !== "current";
                 const valueEntity =
                   fact.value.type === "entity" ? fact.value.entity : null;
                 return (
@@ -865,7 +867,7 @@ export function EntityProfilePanel({
                             color: "#666",
                           }}
                         >
-                          {fact.status}
+                          {status}
                         </span>
                       )}
                       {fact.domains?.map((domain) => (
@@ -913,7 +915,8 @@ export function EntityProfilePanel({
           </h3>
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {profile.referencingFacts.map((fact) => {
-              const isHistorical = fact.status !== "current";
+              const status = factStatusLabel(fact);
+              const isHistorical = status !== "current";
               return (
                 <div
                   key={fact.id}
@@ -969,7 +972,7 @@ export function EntityProfilePanel({
                           color: "#666",
                         }}
                       >
-                        {fact.status}
+                        {status}
                       </span>
                     )}
                   </div>

@@ -33,6 +33,7 @@ const EMPTY_ITEM: RawRouteItem = {
   question: null,
   reason: null,
   citedId: null,
+  endQuote: "",
 };
 
 export function routeItem(overrides: RawRouteItem): RawRouteItem {
@@ -60,16 +61,22 @@ export function rawTextValue(text: string | null) {
 }
 
 /**
- * Answers embedding calls with a fixed vector and router calls with whatever
- * `route` returns for the context the model was sent. Returns those contexts.
+ * Answers router calls with whatever `route` returns for the context the model
+ * was sent, and returns those contexts. Texts are unrelated in meaning unless
+ * `topicOf` puts them on the same topic number.
  */
 export function stubRouter(
   route: (request: RouterRequest) => RawRouteItem[],
+  topicOf: (text: string) => number | undefined = () => undefined,
 ): RouterRequest[] {
   process.env.OPENAI_API_KEY = "test-openai-key";
   process.env.ANTHROPIC_API_KEY = "test-anthropic-key";
   const requests: RouterRequest[] = [];
-  const vector = Array.from({ length: 1536 }, (_, i) => (i === 0 ? 1 : 0));
+  let unrelated = 1_000;
+  const embed = (text: string) => {
+    const axis = topicOf(text) ?? unrelated++;
+    return Array.from({ length: 1536 }, (_, i) => (i === axis ? 1 : 0));
+  };
   const reply = (body: unknown) =>
     new Response(JSON.stringify(body), {
       status: 200,
@@ -78,7 +85,8 @@ export function stubRouter(
   vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
     const target = String(url);
     if (target.includes("openai.com")) {
-      return reply({ data: [{ embedding: vector }] });
+      const { input } = JSON.parse(String(init?.body)) as { input: string };
+      return reply({ data: [{ embedding: embed(input) }] });
     }
     if (!target.includes("anthropic.com")) {
       throw new Error(`Unexpected fetch URL: ${target}`);

@@ -20,7 +20,8 @@ export type MemoryRuleCode =
   | "unknown_domain"
   | "too_many_domains"
   | "unknown_citation"
-  | "me_not_set";
+  | "me_not_set"
+  | "unclear_ending";
 
 export type MemoryRuleViolation = {
   rule: MemoryRuleCode;

@@ -444,23 +444,21 @@ describe("who the user is, stored per account", () => {
   });
 
   test("shows the router the user's facts that fit the note", async () => {
-    const { t, mcp, userId, person } = await setup();
+    const { mcp, person } = await setup();
     const dana = await person("Dana Reyes");
     await mcp.mutation(identity, { action: "set", key: dana.key });
-    const about = async (predicate: string, value: string) =>
-      await t.run((ctx) =>
-        rememberFact(ctx, userId, {
-          ...colorFact,
-          predicate,
-          value: { type: "text", value },
-        }),
-      );
-    await about("dentist", "Dr. Okafor");
-    for (let i = 0; i < 14; i++)
-      await about(`hobby_${"abcdefghijklmn"[i]}`, "x");
     const requests = stubRouter(() => [
       routeItem({ kind: "skip", reason: "nothing new" }),
     ]);
+    const about = async (predicate: string, value: string) =>
+      await mcp.action(api.models.facts.mcpActions.remember, {
+        ...colorFact,
+        predicate,
+        value: { type: "text", value },
+      });
+    await about("dentist", "Dr. Okafor");
+    for (let i = 0; i < 14; i++)
+      await about(`hobby_${"abcdefghijklmn"[i]}`, "x");
     const send = (content: string) =>
       mcp.action(api.models.memory.mcpActions.remember, {
         content,

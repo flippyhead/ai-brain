@@ -520,6 +520,35 @@ export function buildFactText(
   return { statement, searchText };
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The last instant of the UTC day `ms` falls on. Validity windows exclude
+ * `validTo`, so an end date stored as midnight would drop the fact a day early
+ * and one stored as the next midnight would read back as the wrong date.
+ */
+export function endOfDay(ms: number): number {
+  return Math.floor(ms / DAY_MS) * DAY_MS + DAY_MS - 1;
+}
+
+/**
+ * What an ending is about to overwrite. A second ending of the same fact (a
+ * new end date, or ended early) keeps the first record, so undo returns to the
+ * fact as it was before either.
+ */
+export function endingRecord(
+  fact: Doc<"facts">,
+  kind: "ended" | "retracted",
+  recordedAt: number,
+): NonNullable<Doc<"facts">["ending"]> {
+  const original = fact.ending ?? {
+    previousValidFrom: fact.validFrom,
+    previousValidTo: fact.validTo,
+    previousChangeReason: fact.changeReason,
+  };
+  return { ...original, kind, recordedAt };
+}
+
 export function isFactActive(fact: Doc<"facts">, at = Date.now()): boolean {
   return (
     fact.status === "current" &&
@@ -669,7 +698,24 @@ export async function rememberFact(
         (fact.validFrom === args.validFrom && fact.validTo === args.validTo)),
   );
   if (duplicate) {
+    // "My lease ends June 30" about a lease already stored: the value is not
+    // new, but the end date is. The fact stays current until then.
+    const endsAt =
+      args.validTo !== undefined &&
+      args.validTo > Date.now() &&
+      isFactActive(duplicate) &&
+      endOfDay(args.validTo) !== duplicate.validTo &&
+      args.validTo !== duplicate.validTo
+        ? endOfDay(args.validTo)
+        : undefined;
     await ctx.db.patch(duplicate._id, {
+      ...(endsAt === undefined
+        ? {}
+        : {
+            validTo: endsAt,
+            changeReason: changeReason ?? duplicate.changeReason,
+            ending: endingRecord(duplicate, "ended", Date.now()),
+          }),
       isCore: args.isCore ?? duplicate.isCore,
       sourceType: args.sourceType,
       sourceRef: sourceRef ?? duplicate.sourceRef,
@@ -685,7 +731,8 @@ export async function rememberFact(
     return {
       factId: duplicate._id,
       statement,
-      operation: "noop" as const,
+      operation:
+        endsAt === undefined ? ("noop" as const) : ("end_scheduled" as const),
       searchText,
       // A repeat write can widen the subject's aliases, and a fact stored while
       // the embedding provider was down has no vector yet. Either way the stored
@@ -698,8 +745,16 @@ export async function rememberFact(
   }
 
   const cardinality = args.cardinality ?? "single";
-  const affected = cardinality === "single" ? current : [];
   const now = Date.now();
+  // A fact whose stated end date has passed was retired by that date, not by
+  // this value, and keeps its own reason.
+  const affected =
+    cardinality === "single"
+      ? current.filter(
+          (fact) =>
+            !(fact.ending && fact.validTo !== undefined && fact.validTo <= now),
+        )
+      : [];
   const factId = await ctx.db.insert("facts", {
     userId,
     subjectEntityId: subject._id,
@@ -737,6 +792,7 @@ export async function rememberFact(
       status: corrected ? "retracted" : "superseded",
       supersededAt: now,
       supersededBy: factId,
+      ending: undefined,
       changeReason:
         changeReason ??
         (corrected ? "Earlier fact was corrected" : "Fact changed"),
@@ -837,6 +893,8 @@ export async function hydrateFact(ctx: QueryCtx, fact: Doc<"facts">) {
     supersededBy: fact.supersededBy,
     supersedes: fact.supersedes,
     changeReason: fact.changeReason,
+    // Set when the fact was ended, or given an end date, with no replacement.
+    ...(fact.ending?.kind === "ended" ? { ended: true as const } : {}),
     domains: fact.domains,
     reviewAt: fact.reviewAt,
     createdAt: fact._creationTime,

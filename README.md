@@ -78,7 +78,15 @@ plugin's SessionStart hook uses it to inject that context unprompted.
 Precise facts are account-isolated, source-labelled, and optionally associated
 with an import batch. A single-valued fact change creates a new current record
 and preserves the former record as `superseded`; a correction marks the
-inaccurate record `retracted`. Derived ages are rejected in favor of an exact
+inaccurate record `retracted`. A fact can also be retired with nothing to
+replace it. When it was true and has stopped ("I no longer work at Acme"),
+`end_fact` moves it to history with the reason, and the end date if one was
+given; with a future date it stays current through that day (UTC). When it was
+never true and the right value is unknown, `retract_fact` hides it from recall
+and history. `restore_fact` undoes either, unless a newer value has taken its
+place. Saying it in plain words to `remember` does the same. The server ends
+only a stored fact the note is clearly about, asks when several could be meant,
+and never ends a fact because a new statement leaves it out. Derived ages are rejected in favor of an exact
 `date_of_birth` value when the date is actually known.
 
 Smart Save compares each capture with the account's current memories:
@@ -133,7 +141,8 @@ retracted since the last run does not survive as a stale page. Anything else
 under `--out` is left alone.
 
 The markdown form preserves lifecycle rather than flattening it. A superseded
-fact is written struck through and pointed at the row that replaced it; a
+fact is written struck through and pointed at the row that replaced it; a fact
+that ended with no replacement is written struck through with its reason; a
 retracted fact is written struck through and marked forgotten, with its reason.
 An export that dropped that distinction would hand the reader two competing
 current claims where the account holds one retired one.
