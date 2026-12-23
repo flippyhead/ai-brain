@@ -47,6 +47,15 @@ ambiguous, use the intended profile's key, or a distinct key such as
 `person:sam-lee-school` for a different person. New keys derived just from the
 name (including underscore variants) are checked for duplicates too.
 
+Each account can link one person as its owner. `remember` always tells its
+router who that is, so "my dentist is Dr. Okafor" is filed under you without
+naming you, and `remember_fact` accepts `{kind: "person", name: "me"}` as a
+subject or value. The link is never guessed. Until it is set, facts about "me"
+are not stored: the reply asks which person you are and lists the ones it could
+be. Set it by answering, which calls `manage_identity`, or with **This is me**
+on a person under People & Entities. The link follows the profile when it is
+merged into another one, and is cleared when that person is forgotten.
+
 Readable fact statements are generated from structured data for search and
 display; the typed value remains authoritative. The MCP server instructs
 capable clients to call `remember_fact` or `capture_thought` automatically for

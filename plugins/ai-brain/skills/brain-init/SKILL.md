@@ -67,7 +67,7 @@ Choose a storage form:
 
 Use for precise subject-predicate-value knowledge. Prepare:
 
-- subject `key`, `kind`, and canonical `name`
+- subject `key`, `kind`, and canonical `name`; for the user, `kind: person` and `name: me` with no key
 - stable snake_case `predicate`
 - typed `value`
 - `validFrom` or `validTo` only if explicitly known
@@ -105,6 +105,8 @@ Ask the user to approve all, approve selected row numbers, edit them, or cancel.
 ## Step 7: Store only approved candidates
 
 Create one batch id in the form `brain-init:<ISO timestamp>`.
+
+If any approved fact is about the user, call `mcp__ai-brain__manage_identity` with `action: show` first. When it returns `unset`, ask the user which listed person is them, or for their name if none is, and set only what they answer. Never choose for them.
 
 For each approved structured fact, call `mcp__ai-brain__remember_fact` with:
 

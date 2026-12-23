@@ -19,7 +19,8 @@ export type MemoryRuleCode =
   | "relationship_needs_entity"
   | "unknown_domain"
   | "too_many_domains"
-  | "unknown_citation";
+  | "unknown_citation"
+  | "me_not_set";
 
 export type MemoryRuleViolation = {
   rule: MemoryRuleCode;

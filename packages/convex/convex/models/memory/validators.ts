@@ -8,6 +8,11 @@ import { v } from "convex/values";
 export const memorySettingsFields = {
   userId: v.id("users"),
   domains: v.array(v.string()),
+  /**
+   * The person entity that is the account owner ("me"). Absent until the user
+   * chooses one; see `facts/identity.ts`.
+   */
+  selfEntityId: v.optional(v.id("entities")),
   updatedAt: v.number(),
 };
 

@@ -9,6 +9,7 @@ import {
   normalizeForgetReason,
 } from "../thoughts/memoryLifecycle";
 import { extractEntityCandidates, normalizeEntityText } from "./entityMatch";
+import { moveSelfLink, requireSelfEntity, selectsSelf } from "./identity";
 import { CURRENT_EMBEDDING_MODEL } from "../thoughts/helpers";
 import { matchesDomainFilter, normalizeDomainFilter } from "../memory/domains";
 import {
@@ -157,6 +158,8 @@ export async function resolveEntity(
   userId: Id<"users">,
   selector: EntitySelector,
 ): Promise<Doc<"entities">> {
+  // "me" is the account's linked person, never an entity named "Me".
+  if (selectsSelf(selector)) return await requireSelfEntity(ctx, userId);
   const canonicalName = boundedText(
     selector.name,
     "Entity name",
@@ -930,7 +933,7 @@ export async function listFacts(
 const EXACT_FACTS_PER_ENTITY = 50;
 const RECALL_QUERY_MAX_CHARS = 12_000;
 
-function termsOf(text: string): Set<string> {
+export function termsOf(text: string): Set<string> {
   return new Set(
     text
       .normalize("NFKC")
@@ -946,7 +949,10 @@ function termsOf(text: string): Set<string> {
  * and "payments" reaches "payment". The subject's name is in every one of its
  * facts, so it cannot separate them; the predicate and value can.
  */
-function queryOverlap(fact: Doc<"facts">, queryTerms: Set<string>): number {
+export function queryOverlap(
+  fact: Doc<"facts">,
+  queryTerms: Set<string>,
+): number {
   let overlap = 0;
   for (const term of termsOf(fact.searchText)) {
     for (const queryTerm of queryTerms) {
@@ -1245,6 +1251,9 @@ export const FORGET_ENTITY_BATCH_LIMIT = 100;
  * one probe per index, and its write count is bounded by `batchSize` plus the
  * link repairs those rows need. The entity row itself is deleted only in the
  * batch that finds nothing left.
+ *
+ * Forgetting the account's own person leaves "me" unset: later first-person
+ * facts ask who the user is instead of recreating the record.
  */
 export async function forgetEntity(
   ctx: MutationCtx,
@@ -1267,6 +1276,10 @@ export async function forgetEntity(
       `Forget batch size must be an integer from 1 to ${FORGET_ENTITY_BATCH_LIMIT}`,
     );
   }
+
+  // Unlinked in the first batch, not the last, so a "my ..." fact written while
+  // a long forget is still running cannot land back on the entity.
+  await moveSelfLink(ctx, userId, entityId, undefined);
 
   const subjectQuery = () =>
     ctx.db

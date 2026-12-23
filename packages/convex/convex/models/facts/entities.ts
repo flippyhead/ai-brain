@@ -5,6 +5,7 @@ import {
   isMemoryRetrievable,
 } from "../thoughts/memoryLifecycle";
 import { normalizeEntityText } from "./entityMatch";
+import { getSelfEntity, moveSelfLink } from "./identity";
 import {
   buildFactText,
   factValueKey,
@@ -83,6 +84,8 @@ export type EntitySummary = {
 
 export type EntityProfile = {
   entity: EntitySummary | null;
+  /** Whether this is the person linked as the account owner. */
+  isMe: boolean;
   lookupName: string;
   subjectFacts: HydratedFact[];
   referencingFacts: HydratedFact[];
@@ -530,8 +533,10 @@ export async function getEntityProfile(
       matchReason: reasonByThoughtId.get(thought._id) ?? "mentioned",
     }));
 
+  const self = entity ? await getSelfEntity(ctx, userId) : null;
   return {
     entity: entity ? toEntitySummary(entity) : null,
+    isMe: self !== null && self._id === entity?._id,
     lookupName,
     subjectFacts,
     referencingFacts,
@@ -651,6 +656,7 @@ export async function updateEntityDetails(
  * - Re-points all subject facts, referencing facts, and thoughtLinks to target
  * - Marks identical current facts as superseded rather than duplicating them
  * - Rebuilds `statement` and `searchText` on affected facts
+ * - Moves the account's "me" link to target when it pointed at source
  * - Deletes the source entity row
  */
 export async function mergeEntitiesModel(
@@ -963,6 +969,7 @@ export async function mergeEntitiesModel(
     key: source.key,
     entityId: target._id,
   });
+  await moveSelfLink(ctx, userId, source._id, target._id);
   await ctx.db.delete(source._id);
 
   return {

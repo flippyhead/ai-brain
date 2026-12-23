@@ -55,6 +55,7 @@ export const remember = internalAction({
       {
         allowedDomains: string[];
         entities: MemoryRouterContext["entities"];
+        selfCandidates: MemoryRouterContext["selfCandidates"];
         facts: MemoryRouterContext["facts"];
         linkedThoughts: RouterThought[];
         predicates: MemoryRouterContext["predicates"];
@@ -140,6 +141,7 @@ export const remember = internalAction({
       now,
       allowedDomains: gathered.allowedDomains,
       entities: gathered.entities,
+      selfCandidates: gathered.selfCandidates,
       facts: gathered.facts,
       thoughts: [...thoughtMap.values()],
       predicates: gathered.predicates,

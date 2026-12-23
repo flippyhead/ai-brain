@@ -70,6 +70,7 @@ export function EntityProfilePanel({
   const createEntity = useMutation(api.models.facts.public.createEntity);
   const updateEntity = useMutation(api.models.facts.public.updateEntity);
   const mergeEntities = useMutation(api.models.facts.public.mergeEntities);
+  const setIsMe = useMutation(api.models.facts.public.setIsMe);
 
   // Reset transient forms when switching to a different entity/person.
   const selectionKey =
@@ -207,6 +208,24 @@ export function EntityProfilePanel({
     }
   };
 
+  const handleToggleMe = async () => {
+    if (!entity) return;
+    const isMe = !profile.isMe;
+    setErrorMessage(null);
+    try {
+      await setIsMe({ entityId: entity.id, isMe });
+      setStatusMessage(
+        isMe
+          ? `“I”, “me” and “my” now mean ${entity.canonicalName}.`
+          : "This profile is no longer linked as you.",
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Failed to update your profile",
+      );
+    }
+  };
+
   const handleCreateProfile = async () => {
     if (!profile.lookupName) return;
     setCreatingProfile(true);
@@ -267,6 +286,19 @@ export function EntityProfilePanel({
               >
                 {entity ? entity.kind : "mentioned"}
               </span>
+              {profile.isMe && (
+                <span
+                  style={{
+                    padding: "2px 8px",
+                    borderRadius: 4,
+                    fontSize: 12,
+                    background: "#0070f3",
+                    color: "#fff",
+                  }}
+                >
+                  you
+                </span>
+              )}
             </div>
             {entity && (
               <div
@@ -333,6 +365,22 @@ export function EntityProfilePanel({
                 >
                   Edit
                 </button>
+                {entity.kind === "person" && (
+                  <button
+                    type="button"
+                    onClick={handleToggleMe}
+                    style={{
+                      padding: "6px 12px",
+                      borderRadius: 4,
+                      border: "1px solid #ddd",
+                      background: "#fff",
+                      cursor: "pointer",
+                      fontSize: 13,
+                    }}
+                  >
+                    {profile.isMe ? "Not me" : "This is me"}
+                  </button>
+                )}
                 {mergeCandidates.length > 0 && (
                   <button
                     type="button"

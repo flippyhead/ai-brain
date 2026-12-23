@@ -26,6 +26,7 @@ import {
   MAX_CORE_MEMORY_LIMIT,
 } from "@repo/db/convex/models/thoughts/model";
 import { ConvexHttpClient } from "convex/browser";
+import { ConvexError } from "convex/values";
 import { z } from "zod";
 
 import {
@@ -46,6 +47,8 @@ export const SERVER_INSTRUCTIONS = `AI Brain is durable personal memory backed b
 Recall: At the start of a turn that could benefit from personal, relationship, project, preference, decision, or commitment context, call recall_context with query set to the user's complete current message verbatim before answering. Do not paraphrase: exact names, capitalization, identifiers, project names, and version strings improve retrieval. Pass optional domains only when the user narrows to specific life/work areas. Current facts and memories are authoritative by default; set includeHistorical only for history or change-over-time questions.
 
 Capture: Call remember as the default single entry point whenever the user states something durable — do not wait for "remember this". Pass plain language (and optional about) with sourceType user_stated for the current conversation, user_confirmed only after approving a previewed import, or assistant_commitment for explicit assistant commitments. The server splits facts vs. thoughts, resolves coreferences and dates, assigns domains, links entities, and enforces write rules automatically. Use remember_fact or capture_thought directly only when you already have exact structured arguments or want a direct low-level write. Use manage_domains to view or customize this account's active domains.
+
+Who "me" is: Each account links one person record as its owner. In remember, keep the user's own "I", "me" and "my"; in remember_fact, pass {kind: "person", name: "me"} for the user. If a result says "me" is not linked yet, call manage_identity with action show, ask the user which listed person is them (or what their name is), link their answer, then send the original again. Never choose a person for them.
 
 Grounding & safety: Never store a derived age (store date_of_birth only when exact). Never turn assistant suggestions, guesses, deductions, unconfirmed implications, or incidental connector mentions into user memory. For email, calendar, Slack, GitHub, or file candidates, present a small atomic preview and obtain confirmation first. Mark isCore true only for the small set of enduring identity facts, constraints, and preferences useful across many conversations. Never store credentials, passwords, PINs, or secrets.
 
@@ -433,6 +436,25 @@ export function serializeCoreMemoriesWithinBudget(
   }
 }
 
+/**
+ * Returns a ConvexError's own text as the tool error. Its `message` carries
+ * request ids and, in production, no detail; `data` is what the backend meant
+ * the caller to read, such as how to link "me". Anything else still throws.
+ */
+async function withConvexErrorText<T extends object>(run: () => Promise<T>) {
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof ConvexError && typeof error.data === "string") {
+      return {
+        isError: true,
+        content: [{ type: "text" as const, text: error.data }],
+      };
+    }
+    throw error;
+  }
+}
+
 export function createMcpServer(convexAuthToken: string) {
   const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL;
   if (!convexUrl) {
@@ -451,7 +473,7 @@ export function createMcpServer(convexAuthToken: string) {
 
   const rememberTool = server.tool(
     MCP_TOOL_NAMES.remember,
-    "Default single-entry memory writer. Pass plain language (and optional about) whenever the user states something durable; the server splits atomic structured facts vs. narrative thoughts, resolves coreferences and relative dates, assigns 1-2 domains from this account's active list, links thoughts to canonical entities, sets optional reviewAt for time-bound statements, and enforces write rules (refusing secrets/credentials, year-baked predicates, and non-entity relationships). Returns a structured per-item receipt plus a one-sentence summary.",
+    'Default single-entry memory writer. Pass plain language (and optional about) whenever the user states something durable; the server splits atomic structured facts vs. narrative thoughts, resolves coreferences and relative dates, understands "I", "me" and "my" as the account\'s own person record, assigns 1-2 domains from this account\'s active list, links thoughts to canonical entities, sets optional reviewAt for time-bound statements, and enforces write rules (refusing secrets/credentials, year-baked predicates, and non-entity relationships). Returns a structured per-item receipt plus a one-sentence summary.',
     {
       content: z
         .string()
@@ -549,6 +571,51 @@ export function createMcpServer(convexAuthToken: string) {
     },
   );
 
+  const manageIdentityTool = server.tool(
+    MCP_TOOL_NAMES.manageIdentity,
+    'Show, set, or clear which person record is the user, so "I", "me" and "my" in remember and "me" in remember_fact reach the right person. show returns the linked person, or the people the user could be. set links one, by key or by name. If the name is unclear it returns needs_choice with the candidates and changes nothing: ask the user, then set by key. Only set what the user told you; never pick for them. clear unlinks without changing any facts.',
+    {
+      action: z.enum(["show", "set", "clear"]).default("show"),
+      key: z
+        .string()
+        .trim()
+        .min(1)
+        .max(160)
+        .optional()
+        .describe(
+          "For set: the key of an existing person record, as returned by show",
+        ),
+      name: z
+        .string()
+        .trim()
+        .min(1)
+        .max(200)
+        .optional()
+        .describe(
+          "For set, instead of key: the user's name, when they gave it",
+        ),
+      createNew: z
+        .boolean()
+        .optional()
+        .describe(
+          "With name: true only after the user said none of the similar people are them",
+        ),
+    },
+    MCP_TOOL_ANNOTATIONS[MCP_TOOL_NAMES.manageIdentity],
+    async ({ action, key, name, createNew }) =>
+      await withConvexErrorText(async () => {
+        const result = await convex.mutation(
+          api.models.memory.mcpActions.manageIdentity,
+          { action, key, name, createNew },
+        );
+        return {
+          content: [
+            { type: "text" as const, text: JSON.stringify(result, null, 2) },
+          ],
+        };
+      }),
+  );
+
   const searchFactsTool = server.tool(
     MCP_TOOL_NAMES.searchFacts,
     "Search precise structured facts such as names, exact dates, relationships, providers, schools, employers, and stable preferences. Matches by meaning as well as by exact words, so a plain question works and does not need the stored predicate. Use this for direct factual questions and use search_thoughts for narrative decisions or project context. Current facts are returned by default. Set includeHistorical for what used to be true. Cite results as fact:<id>.",
@@ -600,9 +667,11 @@ export function createMcpServer(convexAuthToken: string) {
 
   const rememberFactTool = server.tool(
     MCP_TOOL_NAMES.rememberFact,
-    "Store one precise, independently changeable fact explicitly stated or confirmed by the user. Use one subject, one snake_case predicate, and one typed value. Use an entity value for relationships. Never store a derived age: store date_of_birth only if an exact date is known. Never use this directly for connector-derived or inferred information; preview those candidates and call only after user confirmation. Single-valued predicates preserve prior values as history; use changeKind corrected when the prior value was inaccurate.",
+    'Store one precise, independently changeable fact explicitly stated or confirmed by the user. Use one subject, one snake_case predicate, and one typed value. Use an entity value for relationships. For the user, pass the subject {kind: "person", name: "me"}; it resolves to the person linked with manage_identity. Never store a derived age: store date_of_birth only if an exact date is known. Never use this directly for connector-derived or inferred information; preview those candidates and call only after user confirmation. Single-valued predicates preserve prior values as history; use changeKind corrected when the prior value was inaccurate.',
     {
-      subject: entitySelectorSchema.describe("The entity this fact is about"),
+      subject: entitySelectorSchema.describe(
+        'The entity this fact is about. Use kind person and name "me" for the user',
+      ),
       predicate: z
         .string()
         .regex(/^[a-z][a-z0-9_]{1,63}$/)
@@ -684,39 +753,41 @@ export function createMcpServer(convexAuthToken: string) {
               value: parseValidityTimestamp(value.value),
             }
           : value;
-      const result: {
-        factId: string;
-        statement: string;
-        operation: "stored" | "noop" | "superseded" | "corrected";
-      } = await convex.action(api.models.facts.mcpActions.remember, {
-        subject,
-        predicate,
-        value: convertedValue,
-        sourceType,
-        sourceRef,
-        observedAt:
-          observedAt === undefined
-            ? undefined
-            : parseValidityTimestamp(observedAt),
-        batchId,
-        isCore,
-        ...validity,
-        cardinality,
-        changeKind,
-        changeReason,
+      return await withConvexErrorText(async () => {
+        const result: {
+          factId: string;
+          statement: string;
+          operation: "stored" | "noop" | "superseded" | "corrected";
+        } = await convex.action(api.models.facts.mcpActions.remember, {
+          subject,
+          predicate,
+          value: convertedValue,
+          sourceType,
+          sourceRef,
+          observedAt:
+            observedAt === undefined
+              ? undefined
+              : parseValidityTimestamp(observedAt),
+          batchId,
+          isCore,
+          ...validity,
+          cardinality,
+          changeKind,
+          changeReason,
+        });
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: JSON.stringify(
+                { ...result, citation: `fact:${result.factId}` },
+                null,
+                2,
+              ),
+            },
+          ],
+        };
       });
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: JSON.stringify(
-              { ...result, citation: `fact:${result.factId}` },
-              null,
-              2,
-            ),
-          },
-        ],
-      };
     },
   );
 
@@ -2587,6 +2658,7 @@ export function createMcpServer(convexAuthToken: string) {
   const registeredTools = {
     [MCP_TOOL_NAMES.remember]: rememberTool,
     [MCP_TOOL_NAMES.manageDomains]: manageDomainsTool,
+    [MCP_TOOL_NAMES.manageIdentity]: manageIdentityTool,
     [MCP_TOOL_NAMES.searchFacts]: searchFactsTool,
     [MCP_TOOL_NAMES.rememberFact]: rememberFactTool,
     [MCP_TOOL_NAMES.searchThoughts]: searchThoughtsTool,

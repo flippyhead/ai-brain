@@ -1,5 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { ConvexError } from "convex/values";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 const convexMocks = vi.hoisted(() => ({
@@ -1741,6 +1742,61 @@ describe("MCP memory quality contract", () => {
       ) as { domains: string[]; added: string[] };
       expect(payload.added).toEqual(["aviation"]);
       expect(payload.domains).toContain("aviation");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  test("manage_identity forwards the choice, and unlinked-me errors stay readable", async () => {
+    const candidates = [
+      { id: "e1", key: "person:dana", name: "Dana", aliases: [], facts: [] },
+    ];
+    convexMocks.mutation.mockResolvedValueOnce({
+      status: "needs_choice",
+      me: null,
+      candidates,
+      message: "Ask the user",
+    });
+    const hint = '"Me" is not linked; use manage_identity';
+    const rejection = new ConvexError(hint);
+    rejection.message = "[Request ID: abc] Server Error";
+    convexMocks.action.mockRejectedValueOnce(rejection);
+    const server = createMcpServer("test-convex-auth-token");
+    const client = new Client({ name: "memory-quality-test", version: "1" });
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair();
+
+    try {
+      await Promise.all([
+        server.connect(serverTransport),
+        client.connect(clientTransport),
+      ]);
+      const asked = await client.callTool({
+        name: "manage_identity",
+        arguments: { action: "set", name: "Dana Reyes" },
+      });
+      expect(convexMocks.mutation.mock.lastCall?.[1]).toEqual({
+        action: "set",
+        key: undefined,
+        name: "Dana Reyes",
+        createNew: undefined,
+      });
+      expect(
+        JSON.parse((asked.content as Array<{ text: string }>)[0]!.text),
+      ).toMatchObject({ status: "needs_choice", candidates });
+
+      const refused = await client.callTool({
+        name: "remember_fact",
+        arguments: {
+          subject: { kind: "person", name: "me" },
+          predicate: "favorite_color",
+          value: { type: "text", value: "green" },
+          sourceType: "user_stated",
+        },
+      });
+      expect(refused.isError).toBe(true);
+      expect((refused.content as Array<{ text: string }>)[0]!.text).toBe(hint);
     } finally {
       await client.close();
       await server.close();

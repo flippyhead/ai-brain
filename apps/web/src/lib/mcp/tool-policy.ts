@@ -43,6 +43,7 @@ const destructive = {
 export const MCP_TOOL_ANNOTATIONS = {
   [MCP_TOOL_NAMES.remember]: idempotentAdditive,
   [MCP_TOOL_NAMES.manageDomains]: additive,
+  [MCP_TOOL_NAMES.manageIdentity]: additive,
   [MCP_TOOL_NAMES.searchFacts]: readOnly,
   [MCP_TOOL_NAMES.rememberFact]: idempotentAdditive,
   [MCP_TOOL_NAMES.searchThoughts]: readOnly,
@@ -74,6 +75,7 @@ export const MCP_TOOL_ANNOTATIONS = {
 export const MCP_MEMORY_TOOL_NAMES = [
   MCP_TOOL_NAMES.remember,
   MCP_TOOL_NAMES.manageDomains,
+  MCP_TOOL_NAMES.manageIdentity,
   MCP_TOOL_NAMES.searchFacts,
   MCP_TOOL_NAMES.rememberFact,
   MCP_TOOL_NAMES.searchThoughts,

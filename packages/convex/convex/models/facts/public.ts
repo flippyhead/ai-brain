@@ -9,6 +9,7 @@ import {
   mergeEntitiesModel,
   updateEntityDetails,
 } from "./entities";
+import { moveSelfLink, setSelfEntity } from "./identity";
 import { listFacts, resolveEntity } from "./model";
 import { entityKind } from "./validators";
 
@@ -115,5 +116,20 @@ export const mergeEntities = mutation({
       movedReferencingFacts: result.movedReferencingFacts,
       movedThoughtLinks: result.movedThoughtLinks,
     };
+  },
+});
+
+/** Links a person as the account owner ("me"), or unlinks with `isMe: false`. */
+export const setIsMe = mutation({
+  args: { entityId: v.id("entities"), isMe: v.boolean() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const userId = await requireWebUserId(ctx);
+    if (args.isMe) {
+      await setSelfEntity(ctx, userId, args.entityId);
+    } else {
+      await moveSelfLink(ctx, userId, args.entityId, undefined);
+    }
+    return null;
   },
 });

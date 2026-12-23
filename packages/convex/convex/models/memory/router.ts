@@ -34,9 +34,10 @@ import {
   MAX_FACT_TEXT_VALUE_CHARS,
   type MemoryRuleCode,
 } from "./memoryRules";
+import { isSelfWord, ME_NOT_SET_MESSAGE, selectsSelf } from "../facts/identity";
 import { catalogPredicate, listCatalogPredicates } from "./predicateCatalog";
 
-export const MEMORY_ROUTER_PROMPT_VERSION = "memory-router-2026-12-09.1";
+export const MEMORY_ROUTER_PROMPT_VERSION = "memory-router-2026-12-23.1";
 export const MEMORY_ROUTER_MODEL = "claude-haiku-4-5-20251001";
 export const ANTHROPIC_MESSAGES_URL = "https://api.anthropic.com/v1/messages";
 export const ANTHROPIC_API_VERSION = "2023-06-01";
@@ -169,6 +170,8 @@ export type RouterEntity = {
   kind: EntityKind;
   name: string;
   aliases: string[];
+  /** The account owner: who "I", "me" and "my" refer to. At most one. */
+  isMe?: boolean;
 };
 
 export type RouterFact = {
@@ -210,6 +213,8 @@ export type MemoryRouterContext = {
   now: number;
   allowedDomains: string[];
   entities: RouterEntity[];
+  /** People to offer when a note is about the user and no entity `isMe`. */
+  selfCandidates?: Array<{ key: string; name: string }>;
   facts: RouterFact[];
   thoughts: RouterThought[];
   predicates: RouterPredicates[];
@@ -375,6 +380,7 @@ Split the input into 1-${MAX_ROUTE_ITEMS} atomic items. Choose one kind per item
 
 1. "fact": One independently changeable subject-predicate-value claim explicitly stated by the user: names, relationships, exact dates, providers, schools, employers, roles, locations, contact details, project metadata (status, repo, hosting, stack), or crisp preferences.
    - Reuse an existing entity key from knownEntities for a clear name or alias match. For new entities use null rather than inventing keys. If a name could mean several entities, ask which one.
+   - A fact the user states about themselves ("my dentist is ...", "I work at ...") has the user as its subject; see "Who the user is".
    - Reuse a predicate from offeredPredicates (catalog or inUse) whenever one fits; otherwise invent a clean lowercase snake_case predicate.
    - Never put a 4-digit year into a predicate (use the base predicate + validFrom YYYY-MM-DD).
    - Never store a derived age; store date_of_birth only when an exact YYYY-MM-DD date was given.
@@ -391,6 +397,13 @@ Split the input into 1-${MAX_ROUTE_ITEMS} atomic items. Choose one kind per item
 3. "ask": Ambiguous, contradictory, or missing-grounding item that needs user clarification before storing. Keep question to one concise sentence. Never ask for confirmation on clear user_stated or user_confirmed facts.
 
 4. "skip": Small talk, transient chatter, speculative ideas just being brainstormed, credentials/secrets, or information already fully captured in existingFacts or existingThoughts (cite its exact id in citedId when skipping a duplicate).
+
+Who the user is:
+- The knownEntities entry with isMe true is the user. "I", "me", "my", "mine" and "myself" mean that entity: use its key wherever the user is the subject or the entity value of a fact, whether or not the note says their name. Never pick or create a different person for the user.
+- When no entry has isMe true, still return the item, writing the user as {"key": "person:me", "kind": "person", "name": "me"}. Do not guess which known person they are.
+- When sourceType is "assistant_commitment" the assistant is speaking: there "I" is the assistant, not the user.
+- Words the note quotes from someone else keep that person's "I".
+- In thoughtContent leave the user's own "I" and "my" as written. Put the user in linkedEntities only when the thought is about them as a person, not merely because they wrote it.
 
 Rules for every stored item ("fact" or "thought"):
 - Choose 1-2 domains strictly from allowedDomains. Never invent domains outside allowedDomains.
@@ -414,6 +427,7 @@ export function buildRouterUserMessage(context: MemoryRouterContext): string {
         kind: e.kind,
         name: e.name,
         aliases: e.aliases,
+        ...(e.isMe ? { isMe: true } : {}),
       })),
       existingFacts: context.facts.slice(0, MAX_ROUTE_FACTS).map((f) => ({
         id: f.id,
@@ -576,6 +590,34 @@ function isEntityKind(value: unknown): value is EntityKind {
   );
 }
 
+/** The names a model may give the account owner when it has no key for them. */
+function namesTheUser(selector: { key?: string; kind: string; name: string }) {
+  return (
+    selectsSelf(selector) ||
+    (selector.kind === "person" &&
+      !selector.key &&
+      /^(the )?user$/i.test(selector.name))
+  );
+}
+
+/**
+ * Whether a raw entity stands for the account owner. An assistant commitment
+ * is written in the assistant's voice, so its "I" is nobody in the account.
+ */
+function refersToUser(raw: unknown): boolean {
+  if (!raw || typeof raw !== "object") return false;
+  const { key, kind, name } = raw as Record<string, unknown>;
+  return (
+    typeof kind === "string" &&
+    typeof name === "string" &&
+    namesTheUser({
+      key: typeof key === "string" && key.trim() ? key : undefined,
+      kind,
+      name: name.trim(),
+    })
+  );
+}
+
 function parseEntitySelector(
   raw: unknown,
   knownByKey: ReadonlyMap<string, RouterEntity>,
@@ -585,6 +627,11 @@ function parseEntitySelector(
   const name = typeof record.name === "string" ? record.name.trim() : "";
   const kind = record.kind;
   if (!name || !isEntityKind(kind)) return null;
+
+  if (refersToUser(record)) {
+    const me = [...knownByKey.values()].find((entity) => entity.isMe);
+    return me ? { key: me.key, kind: me.kind, name: me.name } : null;
+  }
 
   const rawKey =
     typeof record.key === "string" && record.key.trim()
@@ -604,6 +651,8 @@ function parseEntitySelector(
   const aliases = Array.isArray(record.aliases)
     ? record.aliases
         .filter((a): a is string => typeof a === "string" && a.trim().length > 0)
+        // "me" is a reference to a person, never one of their names.
+        .filter((a) => !isSelfWord(a))
         .map((a) => a.trim())
     : undefined;
 
@@ -659,6 +708,28 @@ function parseFactValue(
     default:
       return null;
   }
+}
+
+/** Asks which person the user is, for an item that needs to know. */
+function askWhoTheUserIs(
+  context: MemoryRouterContext,
+  domains: string[],
+): RememberOutcomeItem {
+  const names = (context.selfCandidates ?? []).map(
+    (c) => `${c.name} (${c.key})`,
+  );
+  return {
+    kind: "fact",
+    disposition: "needs_confirmation",
+    domains,
+    links: [],
+    rule: "me_not_set",
+    question:
+      names.length > 0
+        ? `Which person in your memory is you: ${names.join(", ")}, or someone not listed?`
+        : "What is your name, so facts about you can be stored under it?",
+    reason: ME_NOT_SET_MESSAGE,
+  };
 }
 
 export function verifyMemoryRoute(
@@ -837,6 +908,18 @@ export function verifyMemoryRoute(
         continue;
       }
 
+      const valueEntity = (item.value as { entity?: unknown } | null)?.entity;
+      if (
+        !context.entities.some((entity) => entity.isMe) &&
+        (refersToUser(item.subject) || refersToUser(valueEntity))
+      ) {
+        steps.push({
+          status: "outcome",
+          outcome: askWhoTheUserIs(context, domainCheck.domains),
+        });
+        continue;
+      }
+
       const subject = parseEntitySelector(item.subject, knownByKey);
       const value = parseFactValue(item.value, knownByKey);
       const rawPredicate =
@@ -994,6 +1077,12 @@ export function verifyMemoryRoute(
     const seenLinkKeys = new Set<string>();
     if (Array.isArray(item.linkedEntities)) {
       for (const rawLink of item.linkedEntities.slice(0, 8)) {
+        if (
+          context.sourceType === "assistant_commitment" &&
+          refersToUser(rawLink)
+        ) {
+          continue;
+        }
         const parsed = parseEntitySelector(rawLink, knownByKey);
         if (!parsed) continue;
         let dedupKey: string;

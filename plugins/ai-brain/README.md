@@ -77,6 +77,7 @@ Both hooks need an API key in the environment (see [Install](#install), step 3).
 - **Use `/brain-context` when returning from a break.** The brief restores ambient context — who you were working with, what was in flight — in under a minute.
 - **Ask historical questions naturally.** Search defaults to current memories; the plugin can include superseded or corrected memories when you ask what used to be true or how something changed.
 - **Retract what was wrong; forget what must not remain in storage.** Telling Claude a memory is wrong retracts it, which hides it but keeps it restorable. Asking Claude to forget something — a credential captured by mistake, a third party's private detail — calls `forget_thought`, `forget_fact`, or `forget_entity`, which delete permanently with no undo. Forgetting an entity also removes every fact about it or pointing at it.
+- **Say who you are once.** The first time you tell Claude something about yourself ("my dentist is Dr. Okafor"), AI Brain asks which person in your memory is you if that isn't set yet. After that, "I", "me", and "my" reach your own record. You can also say "in AI Brain, I'm Dana Reyes", or open your profile under People & Entities and choose **This is me**.
 - **Mark core context sparingly.** A core fact takes one slot in every grounded recall regardless of the question, so reserve core for identity-grade facts: durable identity, relationship, and preference details. Core memories compete on relevance like any other memory and only appear when the question reaches them.
 
 ## Troubleshooting
