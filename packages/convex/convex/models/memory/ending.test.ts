@@ -189,6 +189,32 @@ describe("router checks on ending a fact", () => {
     expect((outcome as { question: string }).question).toContain("tennis");
   });
 
+  test.each(["I quit my hobby.", "After all, I quit my hobby."])(
+    "citing every value does not settle which one was meant: %s",
+    (note) => {
+      const steps = verify(note, [
+        ending(CHESS.id, note),
+        ending(TENNIS.id, note),
+      ]);
+      expect(steps).toHaveLength(2);
+      for (const step of steps) {
+        expect(step).toMatchObject({
+          disposition: "needs_confirmation",
+          rule: "unclear_ending",
+        });
+      }
+    },
+  );
+
+  test("ends several named values without a word like all", () => {
+    const note = "I quit chess and tennis.";
+    expect(
+      verify(note, [ending(CHESS.id, note), ending(TENNIS.id, note)]).map(
+        (step) => step.kind,
+      ),
+    ).toEqual(["end", "end"]);
+  });
+
   test("ends the one named, or all of them when all are cited", () => {
     expect(
       verify("I stopped playing chess.", [
@@ -245,6 +271,18 @@ describe("router checks on ending a fact", () => {
         question: expect.stringContaining("last day"),
       },
     );
+  });
+
+  test.each([
+    ["I quit Acme today.", true],
+    ["My job at Acme ends today.", undefined],
+    ["Today is my last day at Acme.", undefined],
+  ])("knows whether something is already over today: %s", (note, over) => {
+    const [plan] = verify(note, [
+      ending("f-job", note, { validTo: "2026-12-09" }),
+    ]);
+    expect(plan).toMatchObject({ kind: "end", endsOn: "2026-12-09" });
+    expect((plan as { alreadyOver?: true }).alreadyOver).toBe(over);
   });
 
   test("a replacement in the same note retires the old value by itself", () => {
@@ -432,6 +470,22 @@ describe("ending a fact through remember", () => {
     expect(await recall("Dana lease")).toEqual([factId]);
     vi.setSystemTime(Date.UTC(2026, 6, 1, 1));
     expect(await recall("Dana lease")).toEqual([]);
+  });
+
+  test("something that stopped today leaves recall at once", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 5, 1, 12) });
+    const { store, say, recall } = await setup((request) => [
+      ending(request.existingFacts[0]!.id, "quit Acme today", {
+        validTo: "2026-06-01",
+      }),
+    ]);
+    await store("employer", "Acme");
+    const outcome = await say("Dana Reyes quit Acme today.");
+    expect(outcome.items[0]).toMatchObject({
+      disposition: "ended",
+      endsOn: "2026-06-01",
+    });
+    expect(await recall("Dana employer")).toEqual([]);
   });
 
   test("retracting in plain words hides the fact from history", async () => {

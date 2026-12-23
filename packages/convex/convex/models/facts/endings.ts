@@ -73,14 +73,15 @@ export type FactEndingResult = {
 };
 
 /**
- * Ends a fact that was true. `endsOn` is the last day it holds; leave it out
- * when the date is unknown, and none is recorded.
+ * Ends a fact that was true. `endsOn` is the last day it holds, so a fact that
+ * ends today stays current until the day is over unless it is `alreadyOver`.
+ * Leave the date out when it is unknown, and none is recorded.
  */
 export async function endFact(
   ctx: MutationCtx,
   userId: Id<"users">,
   factId: Id<"facts">,
-  args: { reason: string; endsOn?: string },
+  args: { reason: string; endsOn?: string; alreadyOver?: boolean },
 ): Promise<FactEndingResult> {
   const fact = await ownFact(ctx, userId, factId);
   const reason = requireReason(args.reason);
@@ -100,7 +101,9 @@ export async function endFact(
       throw new ConvexError("The end date must be a real date, as YYYY-MM-DD");
     }
   }
-  const scheduled = dayStart !== undefined && dayStart > now;
+  const scheduled =
+    dayStart !== undefined &&
+    (args.alreadyOver ? dayStart : endOfDay(dayStart)) > now;
   const validTo =
     dayStart === undefined
       ? undefined

@@ -117,6 +117,7 @@ export const retireFact = internalMutation({
     kind: v.union(v.literal("end"), v.literal("retract")),
     reason: v.string(),
     endsOn: v.optional(v.string()),
+    alreadyOver: v.optional(v.boolean()),
   },
   returns: factEndingResult,
   handler: async (ctx, { userId, factId, kind, ...args }) =>

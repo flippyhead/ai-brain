@@ -214,6 +214,7 @@ export const remember = internalAction({
               kind: plan.kind,
               reason: plan.reason,
               endsOn: plan.endsOn,
+              alreadyOver: plan.alreadyOver,
             },
           );
           outcomes.push({

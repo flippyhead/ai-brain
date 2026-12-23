@@ -595,6 +595,8 @@ type Ending<Kind> = {
   reason: string;
   /** YYYY-MM-DD. Only for "end", and only when the note gave a day. */
   endsOn?: string;
+  /** Set when that day is today and the note says it is already over. */
+  alreadyOver?: true;
 };
 
 export type VerifiedRouteStep =
@@ -843,6 +845,16 @@ const STATES_A_DAY = new RegExp(
 const NOT_YET =
   /['’]ll\b|\b(will|going to|gonna|about to|soon|next|upcoming|ends|expires|leaving|until|till)\b/i;
 
+/** "Today is my last day" still holds today; "I quit today" does not. */
+const HOLDS_TODAY = /\blast day\b/i;
+
+/**
+ * Words that cover every value at once, as in "I sold both cars". Only the
+ * user's words can do that: the model citing every value proves nothing.
+ */
+const COVERS_ALL =
+  /(?<!\b(at|after|not) )\b(all|both|each|every\w*|none|neither|any(?! ?(more|longer)\b))\b/i;
+
 /**
  * Checks an "end" or "retract" item. The model only proposes: the fact must be
  * one it was shown, the note must contain the words it relies on, and when the
@@ -906,9 +918,11 @@ function verifyEnding(
       },
     );
   }
+  const quote = String(item.endQuote).trim();
+  const coversAll = COVERS_ALL.test(quote);
   const rivals = (fact.siblings ?? []).filter(
     (other) =>
-      !retiredIds.has(other.id) &&
+      !(coversAll && retiredIds.has(other.id)) &&
       !noteNames(note, fact.statement, other.statement),
   );
   if (rivals.length > 0) {
@@ -920,7 +934,6 @@ function verifyEnding(
     });
   }
 
-  const quote = String(item.endQuote).trim();
   const proposedEnd =
     kind === "end" && typeof item.validTo === "string" && item.validTo.trim()
       ? item.validTo.trim()
@@ -938,6 +951,11 @@ function verifyEnding(
       question: `What is the last day "${fact.statement}" will be true?`,
     });
   }
+  const alreadyOver =
+    endsOn !== undefined &&
+    parsedEnd.ms === Date.parse(new Date(context.now).toISOString().slice(0, 10)) &&
+    !NOT_YET.test(quote) &&
+    !HOLDS_TODAY.test(quote);
   // The user's words keep vague timing ("last week") that has no exact date.
   const reason =
     typeof item.changeReason === "string" &&
@@ -952,6 +970,7 @@ function verifyEnding(
       factId: fact.id,
       reason: truncate(reason, 500),
       ...(endsOn === undefined ? {} : { endsOn }),
+      ...(alreadyOver ? { alreadyOver } : {}),
     },
   };
 }
@@ -976,7 +995,8 @@ export function verifyMemoryRoute(
     inUseByKind.set(offer.kind, new Set(offer.inUse));
   }
 
-  // Every fact this route retires, so "I sold both cars" is not asked which.
+  // Every fact this route proposes to retire. When the note itself covers all
+  // of them ("I sold both cars"), there is no need to ask which.
   const retiredIds = new Set<string>();
   for (const rawItem of items as unknown[]) {
     const { kind, citedId } = (rawItem ?? {}) as Record<string, unknown>;

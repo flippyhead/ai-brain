@@ -124,6 +124,33 @@ describe("ending and retracting facts that have no replacement", () => {
     expect(await recall("Dana lease")).toEqual([]);
   });
 
+  test("a fact that ends today stays current until the day is over", async () => {
+    const { mcp, store, recall } = await setup();
+    const { factId } = await store("lease", "12 Elm Street");
+    const result = await mcp.mutation(end, {
+      factId,
+      reason: "Lease ends",
+      endsOn: "2026-06-15",
+    });
+    expect(result.outcome).toBe("end_scheduled");
+    expect(await recall("Dana lease")).toEqual([factId]);
+    vi.setSystemTime(Date.UTC(2026, 5, 16));
+    expect(await recall("Dana lease")).toEqual([]);
+  });
+
+  test("restating a stored value keeps an exact cutoff time", async () => {
+    const { store, read } = await setup();
+    const { factId } = await store("lease", "12 Elm Street");
+    const cutoff = Date.UTC(2026, 5, 30, 12);
+    const again = await store("lease", "12 Elm Street", { validTo: cutoff });
+    expect(again.operation).toBe("end_scheduled");
+    expect((await read(factId))!.validTo).toBe(cutoff);
+
+    const today = Date.UTC(2026, 5, 15);
+    await store("lease", "12 Elm Street", { validTo: today });
+    expect((await read(factId))!.validTo).toBe(today + DAY - 1);
+  });
+
   test("a later value does not rewrite why a lapsed fact ended", async () => {
     const { mcp, store, read } = await setup();
     const { factId } = await store("lease", "12 Elm Street");

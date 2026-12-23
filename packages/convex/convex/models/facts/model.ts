@@ -700,13 +700,19 @@ export async function rememberFact(
   if (duplicate) {
     // "My lease ends June 30" about a lease already stored: the value is not
     // new, but the end date is. The fact stays current until then.
-    const endsAt =
-      args.validTo !== undefined &&
-      args.validTo > Date.now() &&
-      isFactActive(duplicate) &&
-      endOfDay(args.validTo) !== duplicate.validTo &&
-      args.validTo !== duplicate.validTo
+    // A plain date arrives as midnight and means that whole day; any other time
+    // is a cutoff the caller chose, and is kept exactly.
+    const statedEnd =
+      args.validTo !== undefined && args.validTo % DAY_MS === 0
         ? endOfDay(args.validTo)
+        : args.validTo;
+    const endsAt =
+      statedEnd !== undefined &&
+      statedEnd > Date.now() &&
+      isFactActive(duplicate) &&
+      statedEnd !== duplicate.validTo &&
+      args.validTo !== duplicate.validTo
+        ? statedEnd
         : undefined;
     await ctx.db.patch(duplicate._id, {
       ...(endsAt === undefined

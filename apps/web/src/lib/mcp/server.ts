@@ -2170,7 +2170,7 @@ export function createMcpServer(convexAuthToken: string) {
 
   const endFactTool = server.tool(
     MCP_TOOL_NAMES.endFact,
-    "Mark one structured fact as no longer true when nothing replaces it: the user left a job, stopped seeing a provider, or gave a date something ends. It leaves current recall and stays in history with the reason and, if given, the end date. With a future endedOn it stays current through that day. Other values of the same predicate are untouched. Use only when the user says it stopped, never because a newer statement leaves it out, and ask first if more than one fact could be meant. If there is a new value, use remember_fact; if it was never true, use retract_fact. Undo with restore_fact.",
+    "Mark one structured fact as no longer true when nothing replaces it: the user left a job, stopped seeing a provider, or gave a date something ends. It leaves current recall and stays in history with the reason and, if given, the end date. If endedOn is today or later it stays current through that day (UTC); leave endedOn out to end it now. Other values of the same predicate are untouched. Use only when the user says it stopped, never because a newer statement leaves it out, and ask first if more than one fact could be meant. If there is a new value, use remember_fact; if it was never true, use retract_fact. Undo with restore_fact.",
     {
       factId: z.string().describe("The ID of the current fact to end"),
       reason: z
