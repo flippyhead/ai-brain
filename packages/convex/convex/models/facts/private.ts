@@ -1,6 +1,7 @@
 import { internalMutation, internalQuery } from "../../_generated/server";
 import { v } from "convex/values";
 
+import { endFact, retractFact } from "./endings";
 import {
   getRetrievableFacts,
   listFacts,
@@ -9,7 +10,7 @@ import {
   searchFacts,
   setFactEmbedding,
 } from "./model";
-import { rememberFactArgs } from "./validators";
+import { factEndingResult, rememberFactArgs } from "./validators";
 
 /** How many current facts are offered to the narrative admission gate. */
 const COVERAGE_CANDIDATES = 5;
@@ -106,6 +107,23 @@ export const rememberFact = internalMutation({
     const { userId, ...fact } = args;
     return await rememberFactModel(ctx, userId, fact);
   },
+});
+
+/** Ends or retracts one fact for a known account, for the `remember` router. */
+export const retireFact = internalMutation({
+  args: {
+    userId: v.id("users"),
+    factId: v.id("facts"),
+    kind: v.union(v.literal("end"), v.literal("retract")),
+    reason: v.string(),
+    endsOn: v.optional(v.string()),
+    alreadyOver: v.optional(v.boolean()),
+  },
+  returns: factEndingResult,
+  handler: async (ctx, { userId, factId, kind, ...args }) =>
+    kind === "end"
+      ? await endFact(ctx, userId, factId, args)
+      : await retractFact(ctx, userId, factId, args),
 });
 
 export const setEmbedding = internalMutation({

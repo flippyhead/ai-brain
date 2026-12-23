@@ -6,6 +6,7 @@ import { useMutation, useQuery } from "convex/react";
 import { useEffect, useState } from "react";
 
 import { ThoughtCard } from "@/features/thoughts/components/ThoughtCard";
+import { factStatusLabel } from "@/lib/fact-status";
 
 import {
   type DirectoryEntity,
@@ -70,6 +71,7 @@ export function EntityProfilePanel({
   const createEntity = useMutation(api.models.facts.public.createEntity);
   const updateEntity = useMutation(api.models.facts.public.updateEntity);
   const mergeEntities = useMutation(api.models.facts.public.mergeEntities);
+  const setIsMe = useMutation(api.models.facts.public.setIsMe);
 
   // Reset transient forms when switching to a different entity/person.
   const selectionKey =
@@ -207,6 +209,24 @@ export function EntityProfilePanel({
     }
   };
 
+  const handleToggleMe = async () => {
+    if (!entity) return;
+    const isMe = !profile.isMe;
+    setErrorMessage(null);
+    try {
+      await setIsMe({ entityId: entity.id, isMe });
+      setStatusMessage(
+        isMe
+          ? `“I”, “me” and “my” now mean ${entity.canonicalName}.`
+          : "This profile is no longer linked as you.",
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Failed to update your profile",
+      );
+    }
+  };
+
   const handleCreateProfile = async () => {
     if (!profile.lookupName) return;
     setCreatingProfile(true);
@@ -267,6 +287,19 @@ export function EntityProfilePanel({
               >
                 {entity ? entity.kind : "mentioned"}
               </span>
+              {profile.isMe && (
+                <span
+                  style={{
+                    padding: "2px 8px",
+                    borderRadius: 4,
+                    fontSize: 12,
+                    background: "#0070f3",
+                    color: "#fff",
+                  }}
+                >
+                  you
+                </span>
+              )}
             </div>
             {entity && (
               <div
@@ -333,6 +366,22 @@ export function EntityProfilePanel({
                 >
                   Edit
                 </button>
+                {entity.kind === "person" && (
+                  <button
+                    type="button"
+                    onClick={handleToggleMe}
+                    style={{
+                      padding: "6px 12px",
+                      borderRadius: 4,
+                      border: "1px solid #ddd",
+                      background: "#fff",
+                      cursor: "pointer",
+                      fontSize: 13,
+                    }}
+                  >
+                    {profile.isMe ? "Not me" : "This is me"}
+                  </button>
+                )}
                 {mergeCandidates.length > 0 && (
                   <button
                     type="button"
@@ -721,7 +770,8 @@ export function EntityProfilePanel({
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               {profile.subjectFacts.map((fact) => {
-                const isHistorical = fact.status !== "current";
+                const status = factStatusLabel(fact);
+                const isHistorical = status !== "current";
                 const valueEntity =
                   fact.value.type === "entity" ? fact.value.entity : null;
                 return (
@@ -817,7 +867,7 @@ export function EntityProfilePanel({
                             color: "#666",
                           }}
                         >
-                          {fact.status}
+                          {status}
                         </span>
                       )}
                       {fact.domains?.map((domain) => (
@@ -865,7 +915,8 @@ export function EntityProfilePanel({
           </h3>
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {profile.referencingFacts.map((fact) => {
-              const isHistorical = fact.status !== "current";
+              const status = factStatusLabel(fact);
+              const isHistorical = status !== "current";
               return (
                 <div
                   key={fact.id}
@@ -921,7 +972,7 @@ export function EntityProfilePanel({
                           color: "#666",
                         }}
                       >
-                        {fact.status}
+                        {status}
                       </span>
                     )}
                   </div>

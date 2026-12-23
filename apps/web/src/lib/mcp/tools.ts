@@ -1,6 +1,7 @@
 export const MCP_TOOL_NAMES = {
   remember: "remember",
   manageDomains: "manage_domains",
+  manageIdentity: "manage_identity",
   searchFacts: "search_facts",
   rememberFact: "remember_fact",
   searchThoughts: "search_thoughts",
@@ -14,6 +15,9 @@ export const MCP_TOOL_NAMES = {
   retractThought: "retract_thought",
   restoreThought: "restore_thought",
   forgetThought: "forget_thought",
+  endFact: "end_fact",
+  retractFact: "retract_fact",
+  restoreFact: "restore_fact",
   forgetFact: "forget_fact",
   forgetEntity: "forget_entity",
   createReport: "create_report",

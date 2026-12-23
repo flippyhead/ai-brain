@@ -216,9 +216,10 @@ const FENCE_HEADER = [
  * than approximate:
  *
  *   superseded here  → `~~claim~~` with context `superseded by #N`
+ *   ended here       → `~~claim~~` with context `ended: <changeReason>`
  *   retracted here   → `~~claim~~` with context `forgotten: <changeReason>`
  *
- * Those are GBrain's own two strikethrough cases, so a superseded fact arrives
+ * The first and last are GBrain's own two strikethrough cases, so a superseded fact arrives
  * as superseded rather than as a second competing current claim. An import that
  * flattened lifecycle would hand GBrain a brain full of contradictions and then
  * blame it for the contradictions.
@@ -235,7 +236,11 @@ export function renderFactsFence(facts, { rowNumbersById = new Map() } = {}) {
     let context = "";
     if (fact.status === "superseded") {
       const target = rowNumbersById.get(fact.supersededBy);
-      context = target ? `superseded by #${target}` : "superseded";
+      context = target
+        ? `superseded by #${target}`
+        : fact.ending
+          ? `ended: ${escapeFenceCell(fact.changeReason ?? "")}`
+          : "superseded";
     } else if (fact.status === "retracted") {
       context = fact.changeReason
         ? `forgotten: ${escapeFenceCell(fact.changeReason)}`

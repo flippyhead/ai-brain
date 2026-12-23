@@ -43,6 +43,7 @@ const destructive = {
 export const MCP_TOOL_ANNOTATIONS = {
   [MCP_TOOL_NAMES.remember]: idempotentAdditive,
   [MCP_TOOL_NAMES.manageDomains]: additive,
+  [MCP_TOOL_NAMES.manageIdentity]: additive,
   [MCP_TOOL_NAMES.searchFacts]: readOnly,
   [MCP_TOOL_NAMES.rememberFact]: idempotentAdditive,
   [MCP_TOOL_NAMES.searchThoughts]: readOnly,
@@ -56,6 +57,9 @@ export const MCP_TOOL_ANNOTATIONS = {
   [MCP_TOOL_NAMES.retractThought]: destructive,
   [MCP_TOOL_NAMES.restoreThought]: additive,
   [MCP_TOOL_NAMES.forgetThought]: destructive,
+  [MCP_TOOL_NAMES.endFact]: destructive,
+  [MCP_TOOL_NAMES.retractFact]: destructive,
+  [MCP_TOOL_NAMES.restoreFact]: additive,
   [MCP_TOOL_NAMES.forgetFact]: destructive,
   [MCP_TOOL_NAMES.forgetEntity]: destructive,
   [MCP_TOOL_NAMES.createReport]: additive,
@@ -74,6 +78,7 @@ export const MCP_TOOL_ANNOTATIONS = {
 export const MCP_MEMORY_TOOL_NAMES = [
   MCP_TOOL_NAMES.remember,
   MCP_TOOL_NAMES.manageDomains,
+  MCP_TOOL_NAMES.manageIdentity,
   MCP_TOOL_NAMES.searchFacts,
   MCP_TOOL_NAMES.rememberFact,
   MCP_TOOL_NAMES.searchThoughts,
@@ -87,6 +92,9 @@ export const MCP_MEMORY_TOOL_NAMES = [
   MCP_TOOL_NAMES.retractThought,
   MCP_TOOL_NAMES.restoreThought,
   MCP_TOOL_NAMES.forgetThought,
+  MCP_TOOL_NAMES.endFact,
+  MCP_TOOL_NAMES.retractFact,
+  MCP_TOOL_NAMES.restoreFact,
   MCP_TOOL_NAMES.forgetFact,
   MCP_TOOL_NAMES.forgetEntity,
 ] as const;

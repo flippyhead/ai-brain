@@ -9,6 +9,7 @@ import { useState } from "react";
 import { CreateListInput } from "@/features/lists/components/CreateListInput";
 import { ListCard } from "@/features/lists/components/ListCard";
 import { ThoughtsView } from "@/features/thoughts/components/ThoughtsView";
+import { factStatusLabel } from "@/lib/fact-status";
 
 type View = "lists" | "facts" | "thoughts";
 
@@ -302,8 +303,9 @@ export default function BrowsePage() {
                     border: "1px solid #e0e0e0",
                     borderRadius: 8,
                     padding: "14px 16px",
-                    background: fact.status === "current" ? "#fff" : "#fafafa",
-                    opacity: fact.status === "current" ? 1 : 0.72,
+                    background:
+                      factStatusLabel(fact) === "current" ? "#fff" : "#fafafa",
+                    opacity: factStatusLabel(fact) === "current" ? 1 : 0.72,
                   }}
                 >
                   <div style={{ fontSize: 16 }}>{fact.statement}</div>
@@ -330,7 +332,7 @@ export default function BrowsePage() {
                     <span>·</span>
                     <span>{fact.predicate}</span>
                     <span>·</span>
-                    <span>{fact.status}</span>
+                    <span>{factStatusLabel(fact)}</span>
                     {fact.isCore && (
                       <>
                         <span>·</span>

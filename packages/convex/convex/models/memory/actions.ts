@@ -1,9 +1,11 @@
 import { internalAction } from "../../_generated/server";
 import { internal as _internal } from "../../_generated/api";
 import type { Id } from "../../_generated/dataModel";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 
 import { rememberFactWithEmbedding } from "../facts/actions";
+import type { FactEndingResult } from "../facts/endings";
+import { FACT_VECTOR_MIN_SCORE } from "../recallBlend";
 import { memorySourceType } from "../thoughts/validators";
 import { isMemoryRetrievable } from "../thoughts/memoryLifecycle";
 import {
@@ -23,6 +25,17 @@ import {
 // Break circular type inference, matching thoughts/actions.ts and facts/actions.ts.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const internal = _internal as any;
+
+/** Facts drawn by meaning, so "I quit my job" reaches an employer fact. */
+const ROUTE_VECTOR_FACTS = 10;
+
+/** A ConvexError's own text; its `message` is redacted in production. */
+function describeError(error: unknown): string {
+  if (error instanceof ConvexError && typeof error.data === "string") {
+    return error.data;
+  }
+  return error instanceof Error ? error.message : String(error);
+}
 
 /**
  * Unified `remember` write pipeline:
@@ -55,6 +68,7 @@ export const remember = internalAction({
       {
         allowedDomains: string[];
         entities: MemoryRouterContext["entities"];
+        selfCandidates: MemoryRouterContext["selfCandidates"];
         facts: MemoryRouterContext["facts"];
         linkedThoughts: RouterThought[];
         predicates: MemoryRouterContext["predicates"];
@@ -132,6 +146,27 @@ export const remember = internalAction({
       }
     }
 
+    const factHits = queryEmbedding
+      ? await ctx.vectorSearch("facts", "by_embedding", {
+          vector: queryEmbedding,
+          // Retired facts share the index and are dropped below.
+          limit: ROUTE_VECTOR_FACTS * 4,
+          filter: (q) => q.eq("userId", args.userId),
+        })
+      : [];
+    const facts: MemoryRouterContext["facts"] = await ctx.runQuery(
+      internal.models.memory.private.describeRouterFacts,
+      {
+        userId: args.userId,
+        similarIds: factHits
+          .filter((hit) => hit._score >= FACT_VECTOR_MIN_SCORE)
+          .map((hit) => hit._id),
+        maxSimilar: ROUTE_VECTOR_FACTS,
+        ids: gathered.facts.map((fact) => fact.id),
+        activeAt: now,
+      },
+    );
+
     const routerContext: MemoryRouterContext = {
       content: preflight.content,
       about: preflight.about,
@@ -140,7 +175,8 @@ export const remember = internalAction({
       now,
       allowedDomains: gathered.allowedDomains,
       entities: gathered.entities,
-      facts: gathered.facts,
+      selfCandidates: gathered.selfCandidates,
+      facts,
       thoughts: [...thoughtMap.values()],
       predicates: gathered.predicates,
     };
@@ -168,6 +204,43 @@ export const remember = internalAction({
       }
 
       const plan = step.plan;
+      if (plan.kind === "end" || plan.kind === "retract") {
+        try {
+          const result: FactEndingResult = await ctx.runMutation(
+            internal.models.facts.private.retireFact,
+            {
+              userId: args.userId,
+              factId: plan.factId,
+              kind: plan.kind,
+              reason: plan.reason,
+              endsOn: plan.endsOn,
+              alreadyOver: plan.alreadyOver,
+            },
+          );
+          outcomes.push({
+            kind: "fact",
+            disposition: result.outcome,
+            id: result.factId as string,
+            citation: `fact:${result.factId}`,
+            statement: result.statement,
+            domains: [],
+            links: [],
+            reason: plan.reason,
+            ...(result.endsOn ? { endsOn: result.endsOn } : {}),
+          });
+        } catch (error) {
+          outcomes.push({
+            kind: "fact",
+            disposition: "needs_confirmation",
+            id: plan.factId,
+            citation: `fact:${plan.factId}`,
+            domains: [],
+            links: [],
+            reason: describeError(error),
+          });
+        }
+        continue;
+      }
       if (plan.kind === "fact") {
         try {
           const result = await rememberFactWithEmbedding(ctx, args.userId, {
@@ -211,7 +284,7 @@ export const remember = internalAction({
             predicate: plan.predicate,
             domains: plan.domains,
             links: [],
-            reason: error instanceof Error ? error.message : String(error),
+            reason: describeError(error),
           });
         }
         continue;
@@ -313,7 +386,7 @@ export const remember = internalAction({
           disposition: "needs_confirmation",
           domains: plan.domains,
           links: [],
-          reason: error instanceof Error ? error.message : String(error),
+          reason: describeError(error),
         });
       }
     }

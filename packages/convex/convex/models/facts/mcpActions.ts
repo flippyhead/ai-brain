@@ -3,8 +3,13 @@ import { v } from "convex/values";
 
 import { requireMcpUserId } from "../../lib/mcpAuth";
 import { hybridSearchFacts, rememberFactWithEmbedding } from "./actions";
+import { endFact, restoreFact, retractFact } from "./endings";
 import { forgetEntity, forgetFact, type HydratedFact } from "./model";
-import { factOperation, rememberFactArgs } from "./validators";
+import {
+  factEndingResult,
+  factOperation,
+  rememberFactArgs,
+} from "./validators";
 
 /**
  * `remember_fact`. An action rather than a mutation because the fact's search
@@ -44,6 +49,38 @@ export const search = action({
       includeHistorical: args.includeHistorical,
       domains: args.domains,
     });
+  },
+});
+
+export const end = mutation({
+  args: {
+    factId: v.id("facts"),
+    reason: v.string(),
+    endsOn: v.optional(v.string()),
+  },
+  returns: factEndingResult,
+  handler: async (ctx, args) => {
+    const userId = await requireMcpUserId(ctx);
+    return await endFact(ctx, userId, args.factId, args);
+  },
+});
+
+export const retract = mutation({
+  args: { factId: v.id("facts"), reason: v.string() },
+  returns: factEndingResult,
+  handler: async (ctx, args) => {
+    const userId = await requireMcpUserId(ctx);
+    return await retractFact(ctx, userId, args.factId, args);
+  },
+});
+
+/** Undoes `end` or `retract`. */
+export const restore = mutation({
+  args: { factId: v.id("facts") },
+  returns: v.object({ factId: v.id("facts"), statement: v.string() }),
+  handler: async (ctx, args) => {
+    const userId = await requireMcpUserId(ctx);
+    return await restoreFact(ctx, userId, args.factId);
   },
 });
 

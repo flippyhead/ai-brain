@@ -47,6 +47,15 @@ ambiguous, use the intended profile's key, or a distinct key such as
 `person:sam-lee-school` for a different person. New keys derived just from the
 name (including underscore variants) are checked for duplicates too.
 
+Each account can link one person as its owner. `remember` always tells its
+router who that is, so "my dentist is Dr. Okafor" is filed under you without
+naming you, and `remember_fact` accepts `{kind: "person", name: "me"}` as a
+subject or value. The link is never guessed. Until it is set, facts about "me"
+are not stored: the reply asks which person you are and lists the ones it could
+be. Set it by answering, which calls `manage_identity`, or with **This is me**
+on a person under People & Entities. The link follows the profile when it is
+merged into another one, and is cleared when that person is forgotten.
+
 Readable fact statements are generated from structured data for search and
 display; the typed value remains authoritative. The MCP server instructs
 capable clients to call `remember_fact` or `capture_thought` automatically for
@@ -69,7 +78,15 @@ plugin's SessionStart hook uses it to inject that context unprompted.
 Precise facts are account-isolated, source-labelled, and optionally associated
 with an import batch. A single-valued fact change creates a new current record
 and preserves the former record as `superseded`; a correction marks the
-inaccurate record `retracted`. Derived ages are rejected in favor of an exact
+inaccurate record `retracted`. A fact can also be retired with nothing to
+replace it. When it was true and has stopped ("I no longer work at Acme"),
+`end_fact` moves it to history with the reason, and the end date if one was
+given; with a future date it stays current through that day (UTC). When it was
+never true and the right value is unknown, `retract_fact` hides it from recall
+and history. `restore_fact` undoes either, unless a newer value has taken its
+place. Saying it in plain words to `remember` does the same. The server ends
+only a stored fact the note is clearly about, asks when several could be meant,
+and never ends a fact because a new statement leaves it out. Derived ages are rejected in favor of an exact
 `date_of_birth` value when the date is actually known.
 
 Smart Save compares each capture with the account's current memories:
@@ -124,7 +141,8 @@ retracted since the last run does not survive as a stale page. Anything else
 under `--out` is left alone.
 
 The markdown form preserves lifecycle rather than flattening it. A superseded
-fact is written struck through and pointed at the row that replaced it; a
+fact is written struck through and pointed at the row that replaced it; a fact
+that ended with no replacement is written struck through with its reason; a
 retracted fact is written struck through and marked forgotten, with its reason.
 An export that dropped that distinction would hand the reader two competing
 current claims where the account holds one retired one.

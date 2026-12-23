@@ -115,6 +115,21 @@ describe("facts fence", () => {
     assert.ok(fence.includes("superseded by #2"));
   });
 
+  test("marks a fact that ended without a replacement, with its reason", () => {
+    const fence = renderFactsFence([
+      {
+        ...base,
+        status: "superseded",
+        validTo: Date.UTC(2026, 10, 30),
+        changeReason: "finished treatment",
+        ending: { kind: "ended", recordedAt: Date.UTC(2026, 11, 1) },
+      },
+    ]);
+    assert.ok(fence.includes("~~Peter — therapist: Sara.~~"));
+    assert.ok(fence.includes("2026-11-30"));
+    assert.ok(fence.includes("ended: finished treatment"));
+  });
+
   test("marks a retracted fact forgotten, carrying its reason", () => {
     const fence = renderFactsFence([
       {

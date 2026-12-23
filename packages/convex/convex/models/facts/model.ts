@@ -9,6 +9,7 @@ import {
   normalizeForgetReason,
 } from "../thoughts/memoryLifecycle";
 import { extractEntityCandidates, normalizeEntityText } from "./entityMatch";
+import { moveSelfLink, requireSelfEntity, selectsSelf } from "./identity";
 import { CURRENT_EMBEDDING_MODEL } from "../thoughts/helpers";
 import { matchesDomainFilter, normalizeDomainFilter } from "../memory/domains";
 import {
@@ -157,6 +158,8 @@ export async function resolveEntity(
   userId: Id<"users">,
   selector: EntitySelector,
 ): Promise<Doc<"entities">> {
+  // "me" is the account's linked person, never an entity named "Me".
+  if (selectsSelf(selector)) return await requireSelfEntity(ctx, userId);
   const canonicalName = boundedText(
     selector.name,
     "Entity name",
@@ -517,6 +520,35 @@ export function buildFactText(
   return { statement, searchText };
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The last instant of the UTC day `ms` falls on. Validity windows exclude
+ * `validTo`, so an end date stored as midnight would drop the fact a day early
+ * and one stored as the next midnight would read back as the wrong date.
+ */
+export function endOfDay(ms: number): number {
+  return Math.floor(ms / DAY_MS) * DAY_MS + DAY_MS - 1;
+}
+
+/**
+ * What an ending is about to overwrite. A second ending of the same fact (a
+ * new end date, or ended early) keeps the first record, so undo returns to the
+ * fact as it was before either.
+ */
+export function endingRecord(
+  fact: Doc<"facts">,
+  kind: "ended" | "retracted",
+  recordedAt: number,
+): NonNullable<Doc<"facts">["ending"]> {
+  const original = fact.ending ?? {
+    previousValidFrom: fact.validFrom,
+    previousValidTo: fact.validTo,
+    previousChangeReason: fact.changeReason,
+  };
+  return { ...original, kind, recordedAt };
+}
+
 export function isFactActive(fact: Doc<"facts">, at = Date.now()): boolean {
   return (
     fact.status === "current" &&
@@ -666,7 +698,30 @@ export async function rememberFact(
         (fact.validFrom === args.validFrom && fact.validTo === args.validTo)),
   );
   if (duplicate) {
+    // "My lease ends June 30" about a lease already stored: the value is not
+    // new, but the end date is. The fact stays current until then.
+    // A plain date arrives as midnight and means that whole day; any other time
+    // is a cutoff the caller chose, and is kept exactly.
+    const statedEnd =
+      args.validTo !== undefined && args.validTo % DAY_MS === 0
+        ? endOfDay(args.validTo)
+        : args.validTo;
+    const endsAt =
+      statedEnd !== undefined &&
+      statedEnd > Date.now() &&
+      isFactActive(duplicate) &&
+      statedEnd !== duplicate.validTo &&
+      args.validTo !== duplicate.validTo
+        ? statedEnd
+        : undefined;
     await ctx.db.patch(duplicate._id, {
+      ...(endsAt === undefined
+        ? {}
+        : {
+            validTo: endsAt,
+            changeReason: changeReason ?? duplicate.changeReason,
+            ending: endingRecord(duplicate, "ended", Date.now()),
+          }),
       isCore: args.isCore ?? duplicate.isCore,
       sourceType: args.sourceType,
       sourceRef: sourceRef ?? duplicate.sourceRef,
@@ -682,7 +737,8 @@ export async function rememberFact(
     return {
       factId: duplicate._id,
       statement,
-      operation: "noop" as const,
+      operation:
+        endsAt === undefined ? ("noop" as const) : ("end_scheduled" as const),
       searchText,
       // A repeat write can widen the subject's aliases, and a fact stored while
       // the embedding provider was down has no vector yet. Either way the stored
@@ -695,8 +751,16 @@ export async function rememberFact(
   }
 
   const cardinality = args.cardinality ?? "single";
-  const affected = cardinality === "single" ? current : [];
   const now = Date.now();
+  // A fact whose stated end date has passed was retired by that date, not by
+  // this value, and keeps its own reason.
+  const affected =
+    cardinality === "single"
+      ? current.filter(
+          (fact) =>
+            !(fact.ending && fact.validTo !== undefined && fact.validTo <= now),
+        )
+      : [];
   const factId = await ctx.db.insert("facts", {
     userId,
     subjectEntityId: subject._id,
@@ -734,6 +798,7 @@ export async function rememberFact(
       status: corrected ? "retracted" : "superseded",
       supersededAt: now,
       supersededBy: factId,
+      ending: undefined,
       changeReason:
         changeReason ??
         (corrected ? "Earlier fact was corrected" : "Fact changed"),
@@ -834,6 +899,8 @@ export async function hydrateFact(ctx: QueryCtx, fact: Doc<"facts">) {
     supersededBy: fact.supersededBy,
     supersedes: fact.supersedes,
     changeReason: fact.changeReason,
+    // Set when the fact was ended, or given an end date, with no replacement.
+    ...(fact.ending?.kind === "ended" ? { ended: true as const } : {}),
     domains: fact.domains,
     reviewAt: fact.reviewAt,
     createdAt: fact._creationTime,
@@ -930,7 +997,7 @@ export async function listFacts(
 const EXACT_FACTS_PER_ENTITY = 50;
 const RECALL_QUERY_MAX_CHARS = 12_000;
 
-function termsOf(text: string): Set<string> {
+export function termsOf(text: string): Set<string> {
   return new Set(
     text
       .normalize("NFKC")
@@ -946,7 +1013,10 @@ function termsOf(text: string): Set<string> {
  * and "payments" reaches "payment". The subject's name is in every one of its
  * facts, so it cannot separate them; the predicate and value can.
  */
-function queryOverlap(fact: Doc<"facts">, queryTerms: Set<string>): number {
+export function queryOverlap(
+  fact: Doc<"facts">,
+  queryTerms: Set<string>,
+): number {
   let overlap = 0;
   for (const term of termsOf(fact.searchText)) {
     for (const queryTerm of queryTerms) {
@@ -1245,6 +1315,9 @@ export const FORGET_ENTITY_BATCH_LIMIT = 100;
  * one probe per index, and its write count is bounded by `batchSize` plus the
  * link repairs those rows need. The entity row itself is deleted only in the
  * batch that finds nothing left.
+ *
+ * Forgetting the account's own person leaves "me" unset: later first-person
+ * facts ask who the user is instead of recreating the record.
  */
 export async function forgetEntity(
   ctx: MutationCtx,
@@ -1267,6 +1340,10 @@ export async function forgetEntity(
       `Forget batch size must be an integer from 1 to ${FORGET_ENTITY_BATCH_LIMIT}`,
     );
   }
+
+  // Unlinked in the first batch, not the last, so a "my ..." fact written while
+  // a long forget is still running cannot land back on the entity.
+  await moveSelfLink(ctx, userId, entityId, undefined);
 
   const subjectQuery = () =>
     ctx.db

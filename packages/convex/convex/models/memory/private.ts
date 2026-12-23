@@ -23,11 +23,14 @@ import {
   findEntitiesNamed,
   hydrateFact,
   isFactRetrievable,
+  queryOverlap,
   resolveEntity,
   searchFacts,
+  termsOf,
   type EntityKind,
 } from "../facts/model";
 import { extractEntityCandidates } from "../facts/entityMatch";
+import { getSelfEntity, suggestSelfEntities } from "../facts/identity";
 import { entitySelector } from "../facts/validators";
 import { isMemoryRetrievable } from "../thoughts/memoryLifecycle";
 import { truncateRerankSnippet } from "../../lib/rerank";
@@ -40,6 +43,18 @@ function matchText(value: string): string {
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim()} `;
 }
+
+/** Current facts read about the user before the most relevant are picked. */
+const SELF_FACT_SCAN = 150;
+const FACTS_PER_ENTITY = 10;
+
+/** Whether a note talks about its author. Only widens what the router sees. */
+function isFirstPerson(text: string): boolean {
+  return /\b(i|me|my|mine|myself|we|us|our|ours)\b/i.test(text);
+}
+
+/** Sibling values looked up per fact offered to the router. */
+const MAX_SIBLINGS = 20;
 
 export async function readAccountDomains(
   ctx: {
@@ -144,6 +159,75 @@ export const updateAccountDomains = internalMutation({
 });
 
 /**
+ * The stored facts the router is shown: up to `maxSimilar` of `similarIds`,
+ * then `ids`, keeping only this account's facts that are in effect. Each
+ * carries the other values current for its subject and predicate, so ending one
+ * of several can be checked even when the rest were not shown.
+ */
+export const describeRouterFacts = internalQuery({
+  args: {
+    userId: v.id("users"),
+    similarIds: v.array(v.id("facts")),
+    maxSimilar: v.number(),
+    ids: v.array(v.id("facts")),
+    activeAt: v.number(),
+  },
+  handler: async (ctx, args): Promise<RouterFact[]> => {
+    const shown: RouterFact[] = [];
+    const candidates = [
+      ...args.similarIds.map((id) => ({ id, max: args.maxSimilar })),
+      ...args.ids.map((id) => ({ id, max: MAX_ROUTE_FACTS })),
+    ];
+    for (const { id, max } of candidates) {
+      if (shown.length >= max || shown.some((fact) => fact.id === id)) continue;
+      const fact = await ctx.db.get(id);
+      if (
+        !fact ||
+        fact.userId !== args.userId ||
+        !isFactRetrievable(fact, false, args.activeAt)
+      ) {
+        continue;
+      }
+      const [subject, sameKind] = await Promise.all([
+        ctx.db.get(fact.subjectEntityId),
+        ctx.db
+          .query("facts")
+          .withIndex("by_userId_subject_predicate_status", (q) =>
+            q
+              .eq("userId", args.userId)
+              .eq("subjectEntityId", fact.subjectEntityId)
+              .eq("predicate", fact.predicate)
+              .eq("status", "current"),
+          )
+          .take(MAX_SIBLINGS),
+      ]);
+      shown.push({
+        id: fact._id as string,
+        statement: fact.statement,
+        subjectEntityId: fact.subjectEntityId as string,
+        subjectKind: subject?.kind ?? "other",
+        predicate: fact.predicate,
+        domains: fact.domains ?? [],
+        ...(fact.validTo === undefined
+          ? {}
+          : { endsOn: new Date(fact.validTo).toISOString().slice(0, 10) }),
+        siblings: sameKind
+          .filter(
+            (other) =>
+              other._id !== fact._id &&
+              isFactRetrievable(other, false, args.activeAt),
+          )
+          .map((other) => ({
+            id: other._id as string,
+            statement: other.statement,
+          })),
+      });
+    }
+    return shown;
+  },
+});
+
+/**
  * Step 2 of `remember`: read-only gather of account domains, matching entities,
  * covering facts, predicates already in use, and entity-linked thoughts.
  */
@@ -158,7 +242,7 @@ export const gatherRouterContext = internalQuery({
     const text = args.about ? `${args.content}\n${args.about}` : args.content;
     const haystack = matchText(text);
 
-    const [settings, allEntities] = await Promise.all([
+    const [settings, allEntities, self] = await Promise.all([
       ctx.db
         .query("memorySettings")
         .withIndex("by_userId", (q) => q.eq("userId", args.userId))
@@ -167,7 +251,9 @@ export const gatherRouterContext = internalQuery({
         .query("entities")
         .withIndex("by_userId", (q) => q.eq("userId", args.userId))
         .take(500),
+      getSelfEntity(ctx, args.userId),
     ]);
+    const firstPerson = isFirstPerson(text);
 
     const allowedDomains = settings
       ? settings.domains
@@ -194,10 +280,23 @@ export const gatherRouterContext = internalQuery({
 
     const matchedEntities: RouterEntity[] = [];
     const matchedEntityIds = new Set<Id<"entities">>();
+    // The user always comes first and is always offered, named or not, so
+    // "my ..." has somewhere to go.
+    if (self) {
+      matchedEntities.push({
+        id: self._id as string,
+        key: self.key,
+        kind: self.kind,
+        name: self.canonicalName,
+        aliases: self.aliases.slice(0, 5),
+        isMe: true,
+      });
+    }
     for (const { entity } of candidates) {
       if (matchedEntities.length >= MAX_ROUTE_ENTITIES) break;
       if (matchedEntityIds.has(entity._id)) continue;
       matchedEntityIds.add(entity._id);
+      if (entity._id === self?._id) continue;
       matchedEntities.push({
         id: entity._id as string,
         key: entity.key,
@@ -212,17 +311,34 @@ export const gatherRouterContext = internalQuery({
     const entityKindById = new Map<string, EntityKind>(
       allEntities.map((e) => [e._id as string, e.kind]),
     );
+    if (self) entityKindById.set(self._id as string, self.kind);
 
+    // The user's own facts matter only when the note is about them. They can
+    // be many, so the ones sharing words with the note are kept.
+    const factSubjects = new Set(matchedEntityIds);
+    if (self && firstPerson) factSubjects.add(self._id);
+    const noteTerms = termsOf(text);
     const entityFactBatches = await Promise.all(
-      [...matchedEntityIds].map((entityId) =>
-        ctx.db
+      [...factSubjects].map(async (entityId) => {
+        const isSelf = entityId === self?._id;
+        const facts = await ctx.db
           .query("facts")
           .withIndex("by_userId_subject_predicate_status", (q) =>
             q.eq("userId", args.userId).eq("subjectEntityId", entityId),
           )
           .filter((q) => q.eq(q.field("status"), "current"))
-          .take(10),
-      ),
+          .take(isSelf ? SELF_FACT_SCAN : FACTS_PER_ENTITY);
+        if (!isSelf) return facts;
+        return facts
+          .map((fact) => ({ fact, overlap: queryOverlap(fact, noteTerms) }))
+          .sort(
+            (a, b) =>
+              b.overlap - a.overlap ||
+              b.fact._creationTime - a.fact._creationTime,
+          )
+          .slice(0, FACTS_PER_ENTITY)
+          .map(({ fact }) => fact);
+      }),
     );
     for (const batch of entityFactBatches) {
       for (const fact of batch) {
@@ -312,9 +428,20 @@ export const gatherRouterContext = internalQuery({
       }
     }
 
+    const selfCandidates =
+      self || !firstPerson
+        ? []
+        : (await suggestSelfEntities(ctx, args.userId))
+            .slice(0, 5)
+            .map((entity) => ({
+              key: entity.key,
+              name: entity.canonicalName,
+            }));
+
     return {
       allowedDomains,
       entities: matchedEntities,
+      selfCandidates,
       facts: [...factMap.values()],
       linkedThoughts: [...linkedThoughtMap.values()],
       predicates: buildOfferedPredicates(matchedEntities, inUseByKind),
