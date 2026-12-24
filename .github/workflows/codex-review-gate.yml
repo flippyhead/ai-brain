@@ -1,0 +1,65 @@
+name: Codex review gate
+
+# Posts the "codex-review" status that main's ruleset requires: green only once Codex has finished
+# reviewing the PR's latest commit. After a new push, comment "@codex review" to get it again.
+# If Codex is down, Peter can add the "codex-override" label to pass the current commit.
+# Runs only when Codex reports a finished review, so it costs about a minute per review.
+
+on:
+  issue_comment:
+    types: [created, edited]
+  # _target: the token must be able to post a status on PRs from forks. Nothing is checked out.
+  pull_request_target:
+    types: [labeled]
+
+permissions:
+  issues: read
+  pull-requests: read
+  statuses: write
+
+# No concurrency group: an unrelated comment could cancel a waiting run. Each run reads the current state itself.
+
+jobs:
+  gate:
+    if: >-
+      (github.event_name == 'pull_request_target' && github.event.label.name == 'codex-override') ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+      github.event.comment.user.login == 'chatgpt-codex-connector[bot]' &&
+      contains(github.event.comment.body, 'codex-review-state:v1') &&
+      !contains(github.event.comment.body, '"status":"running"'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Post status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.issue.number || github.event.pull_request.number }}
+          EVENT: ${{ github.event_name }}
+          LABELED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          post() { # post <sha> <state> <description>
+            gh api "repos/$REPO/statuses/$1" -f context=codex-review -f state="$2" -f description="$3" --silent
+            echo "$1: $2 ($3)"
+          }
+          if [ "$EVENT" = pull_request_target ]; then
+            post "$LABELED_SHA" success "Passed by the codex-override label"
+            exit 0
+          fi
+          head=$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)
+          # Read the comment again rather than trusting the event: Codex edits one comment in place.
+          review=$(gh api --paginate "repos/$REPO/issues/$PR/comments" --jq '
+            .[] | select(.user.login == "chatgpt-codex-connector[bot]") | .body
+            | capture("codex-review-state:v1 (?<j>\\{.*?\\}) -->").j | fromjson | .code_review
+            | [.commit_sha, .status] | @tsv' | tail -n 1)
+          sha=$(cut -f1 <<<"$review"); status=$(cut -f2 <<<"$review")
+          if [ "$sha" != "$head" ]; then
+            echo "Codex last reviewed ${sha:-nothing}, but the PR is at $head. Comment '@codex review'."
+          elif [ "$status" = completed ]; then
+            post "$head" success "Codex reviewed this commit"
+          elif [ "$(gh api "repos/$REPO/commits/$head/status" --jq '.statuses[] | select(.context == "codex-review") | .state')" = success ]; then
+            echo "Codex review ${status:-unknown}, but this commit already passed. Leaving it."
+          else
+            post "$head" failure "Codex review: ${status:-unknown}. Comment @codex review to retry"
+          fi
