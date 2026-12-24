@@ -197,3 +197,16 @@ tokens issued by the gateway:
 The public key is served from `/.well-known/mcp-jwks.json`; Convex fetches it
 from the issuer origin. If the issuer or signing keys are absent, MCP data
 functions fail closed.
+
+## Merging changes
+
+Changes reach `main` through a pull request. GitHub allows the merge once all
+three are true for the latest commit:
+
+- the `verify` check passed;
+- the `codex-review` status passed, meaning Codex finished reviewing that commit;
+- every review thread is resolved.
+
+Codex does not review later pushes on its own. Comment `@codex review` after
+each push. If Codex is unavailable, the repository owner can add the
+`codex-override` label to pass `codex-review` for the current commit.
