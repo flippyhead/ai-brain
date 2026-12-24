@@ -59,6 +59,8 @@ jobs:
             echo "Codex last reviewed ${sha:-nothing}, but the PR is at $head. Comment '@codex review'."
           elif [ "$status" = completed ]; then
             post "$head" success "Codex reviewed this commit"
+          elif [ "$(gh api "repos/$REPO/commits/$head/status" --jq '.statuses[] | select(.context == "codex-review") | .state')" = success ]; then
+            echo "Codex review ${status:-unknown}, but this commit already passed. Leaving it."
           else
             post "$head" failure "Codex review: ${status:-unknown}. Comment @codex review to retry"
           fi
