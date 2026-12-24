@@ -17,8 +17,7 @@ permissions:
   pull-requests: read
   statuses: write
 
-concurrency:
-  group: codex-gate-${{ github.event.issue.number || github.event.pull_request.number }}
+# No concurrency group: an unrelated comment could cancel a waiting run. Each run reads the current state itself.
 
 jobs:
   gate:
