@@ -346,6 +346,40 @@ describe("remember keeps saves that fail only on format", () => {
     }
   });
 
+  test.each([
+    "api-key",
+    "Vault Password",
+    "password_2025_2026",
+    "2025_2026_password",
+    "password_for_vault",
+    "apiKey",
+    "passwords",
+  ])(
+    "the secret predicate %s is refused however it is written",
+    async (name) => {
+      const { remember, facts, thoughts } = await account();
+      const outcome = await remember(
+        QUIET_SECRET,
+        [figure(name, 0, { value: rawTextValue("marigold") })],
+        ADMIT,
+      );
+      expect(outcome.items[0]).toMatchObject({
+        disposition: "refused",
+        rule: "credential",
+      });
+      expect(await facts()).toHaveLength(0);
+      expect(await thoughts()).toHaveLength(0);
+    },
+  );
+
+  test("a predicate that only mentions passwords is stored", async () => {
+    const { remember, facts } = await account();
+    await remember("My password manager is Lockbox", [
+      figure("password_manager", 0, { value: rawTextValue("Lockbox") }),
+    ]);
+    expect(await facts()).toHaveLength(1);
+  });
+
   test("a derived age is not stored by dropping a year or by the fallback", async () => {
     const { remember, facts, thoughts } = await account();
     await remember(

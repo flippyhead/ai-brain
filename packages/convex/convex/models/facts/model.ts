@@ -40,10 +40,10 @@ const BATCH_ID_MAX_CHARS = 160;
 const PREDICATE_PATTERN = /^[a-z][a-z0-9_]{1,63}$/;
 const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const DERIVED_PREDICATES = new Set(["age", "current_age", "years_old"]);
-// Ends with the secret's name, so "vault_password" is caught and
-// "password_manager" is not.
+// A secret's name anywhere in the predicate, except in names for things that
+// are not themselves secret.
 const SECRET_PREDICATE =
-  /(?:^|_)(?:password|api_key|access_token|refresh_token|secret)$/;
+  /(?:^|_)(?:passwords?|api_?keys?|access_?tokens?|refresh_?tokens?|secrets?)(?!_(?:manager|policy|santa)(?:_|$))(?:_|$)/;
 
 function boundedText(value: string, label: string, maxChars: number): string {
   const normalized = value.trim();
@@ -97,8 +97,16 @@ export function normalizeEntityKey(
 
 /** Why a predicate is never stored whatever its value, if it is not. */
 export function forbiddenPredicate(
-  predicate: string,
+  raw: string,
 ): { kind: "derived" | "secret"; message: string } | undefined {
+  // Judged by its words alone: "api-key", "apiKey" and "password_2025_2026" are
+  // malformed predicates, but they still name a secret.
+  const predicate = raw
+    .replace(/([a-z])([A-Z])/g, "$1_$2")
+    .toLocaleLowerCase("en-US")
+    .replace(/\d+/g, "_")
+    .replace(/[^a-z]+/g, "_")
+    .replace(/^_|_$/g, "");
   if (DERIVED_PREDICATES.has(predicate)) {
     return {
       kind: "derived",
@@ -122,7 +130,7 @@ export function normalizePredicate(predicate: string): string {
       "Predicate must be 2-64 lowercase letters, numbers, or underscores",
     );
   }
-  const forbidden = forbiddenPredicate(normalized);
+  const forbidden = forbiddenPredicate(predicate);
   if (forbidden) throw new Error(forbidden.message);
   return normalized;
 }

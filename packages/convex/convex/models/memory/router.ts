@@ -1151,13 +1151,12 @@ export function verifyMemoryRoute(
     }
 
     // Before any check of form, so a malformed secret is refused as a secret.
-    // The year comes off first: "password_2026" is judged as "password".
-    const named = splitPredicateYear(
+    const factPredicate =
       kind === "fact" && typeof item.predicate === "string"
         ? item.predicate
-        : "",
-    );
-    const forbidden = forbiddenPredicate(named.predicate);
+        : "";
+    const named = splitPredicateYear(factPredicate);
+    const forbidden = forbiddenPredicate(factPredicate);
     if (forbidden) {
       steps.push({
         status: "outcome",
