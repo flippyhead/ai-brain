@@ -185,6 +185,21 @@ describe("remember keeps saves that fail only on format", () => {
     expect(fact!.validTo).toBeUndefined();
   });
 
+  test.each([
+    ["2026-03-01", "2026-06-30"],
+    [null, "2026-06-30"],
+    ["2026-03-01", null],
+  ])("part-year dates %s to %s are kept", async (validFrom, validTo) => {
+    const { remember, facts } = await account();
+    await remember("The 2026 retainer was $500 a month for part of the year", [
+      figure("monthly_retainer_2026", 500, { validFrom, validTo }),
+    ]);
+    const [fact] = await facts();
+    expect(fact!.period).toBe("2026");
+    expect(fact!.validFrom).toBe(validFrom ? Date.parse(validFrom) : undefined);
+    expect(fact!.validTo).toBe(validTo ? Date.parse(validTo) : undefined);
+  });
+
   test("an unknown domain is dropped, not the fact", async () => {
     const { remember, facts } = await account();
     const outcome = await remember("My accountant is in Springfield", [
@@ -246,6 +261,50 @@ describe("remember keeps saves that fail only on format", () => {
       );
     },
   );
+
+  // The model is asked to ASK, but sometimes replaces or retracts the fact.
+  test.each(["ASK", "SUPERSEDE", "RETRACT"])(
+    "the fallback does not store a contradiction of a stored fact (%s)",
+    async (action) => {
+      const { remember, facts, thoughts } = await account();
+      await remember("My contractor tier is gold", [
+        figure("contractor_tier", 0, { value: rawTextValue("gold") }),
+      ]);
+      const [stored] = await facts();
+      const outcome = await remember(
+        "My contractor tier is silver",
+        [figure("contractor_tier", 0, { value: null })],
+        {
+          action,
+          reason: "This contradicts the stored tier",
+          relatedThoughtIds: [stored!._id],
+          contradictsFact: action === "ASK",
+          replacementContent:
+            action === "ASK" ? null : "The contractor tier is silver",
+        },
+      );
+      expect(await thoughts()).toHaveLength(0);
+      expect(outcome.items[0]).toMatchObject({
+        disposition: "needs_confirmation",
+        reason: expect.stringContaining("contradicts the stored tier"),
+      });
+    },
+  );
+
+  test("the fallback stores a note that only relates to a stored fact", async () => {
+    const { remember, facts, thoughts } = await account();
+    await remember("My 2025 income was $50,000", [
+      figure("income_2025", 50_000),
+    ]);
+    const [stored] = await facts();
+    await remember(NOTE, [figure("income_2025_to_2026", 9_000)], {
+      action: "ASK",
+      reason: "May be part of the yearly total",
+      relatedThoughtIds: [stored!._id],
+      contradictsFact: false,
+    });
+    expect(await thoughts()).toHaveLength(1);
+  });
 
   // The admission check is the last one that can spot a secret in plain prose.
   test.each([

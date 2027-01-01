@@ -20,6 +20,8 @@ export type MemoryClassification = {
   relatedThoughtIds: string[];
   reason: string;
   replacementContent?: string;
+  /** On an ASK: the content and a current structured fact cannot both be true. */
+  contradictsFact?: boolean;
 };
 
 export function isCurrentMemory(status: MemoryStatus | undefined): boolean {
@@ -154,6 +156,9 @@ function normalizeClassification(
     ),
   ];
 
+  if (action === "ASK" && value.contradictsFact === true) {
+    return { action, relatedThoughtIds: [], reason, contradictsFact: true };
+  }
   if (action === "ADD" || action === "ASK" || action === "SKIP") {
     return { action, relatedThoughtIds: [], reason };
   }

@@ -637,7 +637,7 @@ export type RememberFactArgs = {
 };
 
 /**
- * Drops validity dates that only restate the period. Kept, they would hide a
+ * Drops validity dates that only restate the period's start or end. Kept, they would hide a
  * yearly total from recall the day the year ended.
  */
 function withoutPeriodWindow(
@@ -646,11 +646,16 @@ function withoutPeriodWindow(
 ): RememberFactArgs {
   const start = Date.UTC(Number(period), 0, 1);
   const end = Date.UTC(Number(period) + 1, 0, 1);
-  const within = (at: number | undefined) =>
-    at === undefined || (at >= start && at <= end);
-  return within(args.validFrom) && within(args.validTo)
-    ? { ...args, validFrom: undefined, validTo: undefined }
-    : args;
+  const { validFrom, validTo } = args;
+  return {
+    ...args,
+    validFrom: validFrom === start ? undefined : validFrom,
+    // "Through December 31" arrives as any time that day, or the next midnight.
+    validTo:
+      validTo !== undefined && validTo >= end - DAY_MS && validTo <= end
+        ? undefined
+        : validTo,
+  };
 }
 
 export async function rememberFact(

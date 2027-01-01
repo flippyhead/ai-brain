@@ -49,9 +49,9 @@ export const captureThought = internalAction({
     reviewAt: v.optional(v.number()),
     /**
      * Set by `remember` when structured storage could not hold the statement.
-     * There is nowhere left to send it, so ASK stores it. SKIP, and a check
-     * that is down, still decline it: no other check can spot a secret or a
-     * passing remark in plain prose.
+     * There is nowhere left to send it, so ASK stores it unless the statement
+     * contradicts a stored fact. SKIP, and a check that is down, still decline
+     * it: no other check can spot a secret or a passing remark in plain prose.
      */
     fallback: v.optional(v.boolean()),
   },
@@ -211,8 +211,25 @@ export const captureThought = internalAction({
       };
     }
 
+    // Only a memory can be replaced here. Citing a fact means the content
+    // contradicts it, and the transition would fail and store both.
     if (
-      (classification?.action === "ASK" && !args.fallback) ||
+      (classification.action === "SUPERSEDE" ||
+        classification.action === "RETRACT") &&
+      classification.relatedThoughtIds.some((id) =>
+        coveringFacts.some((fact) => fact.id === id),
+      )
+    ) {
+      classification = {
+        ...classification,
+        action: "ASK",
+        contradictsFact: true,
+      };
+    }
+
+    if (
+      (classification?.action === "ASK" &&
+        (!args.fallback || classification.contradictsFact)) ||
       classification?.action === "SKIP"
     ) {
       return {
