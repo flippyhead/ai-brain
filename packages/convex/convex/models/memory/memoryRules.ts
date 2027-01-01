@@ -116,6 +116,28 @@ export function predicateHasYear(predicate: string): boolean {
   return PREDICATE_YEAR.test(predicate);
 }
 
+/**
+ * Moves a year out of a predicate: `income_2026` is the 2026 value of `income`.
+ * The year becomes the fact's `period`, which keeps one year's value from
+ * replacing another's. A predicate with no year, several, or nothing usable
+ * left without it is returned as it came.
+ */
+export function splitPredicateYear(raw: string): {
+  predicate: string;
+  period?: string;
+} {
+  const predicate = raw.trim().toLocaleLowerCase("en-US");
+  const period = PREDICATE_YEAR.exec(predicate)?.[0];
+  if (period === undefined) return { predicate };
+  const base = predicate
+    .replace(PREDICATE_YEAR, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_|_$/g, "");
+  return /^[a-z][a-z0-9_]+$/.test(base) && !predicateHasYear(base)
+    ? { predicate: base, period }
+    : { predicate };
+}
+
 export type FactRuleValue =
   | { type: "text"; value: string }
   | { type: "date"; value: string }
@@ -151,7 +173,7 @@ export function checkFactRules(
     return {
       rule: "predicate_year",
       message:
-        "A predicate must not contain a year. Use the base predicate and a validity date instead",
+        "A predicate can name one year, as in income_2026, and must still name an attribute without it",
     };
   }
   if (

@@ -16,6 +16,7 @@ import {
   MAX_FACT_TEXT_VALUE_CHARS,
   predicateHasYear,
   sortDueLast,
+  splitPredicateYear,
 } from "./memoryRules";
 
 describe("domains", () => {
@@ -88,6 +89,21 @@ describe("memoryRules", () => {
         value: { type: "entity" },
       }),
     ).toBeNull();
+  });
+
+  test.each([
+    ["income_2026", "income", "2026"],
+    ["2026_income", "income", "2026"],
+    ["Revenue_2026_Q1", "revenue_q1", "2026"],
+    ["income2026", "income", "2026"],
+    ["home_city", "home_city", undefined],
+    ["form_1099_total", "form_1099_total", undefined],
+    ["income_2025_2026", "income_2025_2026", undefined],
+    ["y2026", "y2026", undefined],
+  ])("moves one year out of %s", (raw, predicate, period) => {
+    expect(splitPredicateYear(raw)).toEqual(
+      period ? { predicate, period } : { predicate },
+    );
   });
 
   test("enforces thought credential rule", () => {

@@ -47,6 +47,13 @@ export const captureThought = internalAction({
     batchId: v.optional(v.string()),
     domains: v.optional(v.array(v.string())),
     reviewAt: v.optional(v.number()),
+    /**
+     * Set by `remember` when structured storage could not hold the statement.
+     * There is nowhere left to send it, so ASK stores it. SKIP, and a check
+     * that is down, still decline it: no other check can spot a secret or a
+     * passing remark in plain prose.
+     */
+    fallback: v.optional(v.boolean()),
   },
   returns: v.object({
     thoughtId: v.optional(v.id("thoughts")),
@@ -204,7 +211,10 @@ export const captureThought = internalAction({
       };
     }
 
-    if (classification.action === "ASK" || classification.action === "SKIP") {
+    if (
+      (classification?.action === "ASK" && !args.fallback) ||
+      classification?.action === "SKIP"
+    ) {
       return {
         metadata: analysis?.metadata ?? fallbackThoughtMetadata(content),
         disposition:
@@ -346,7 +356,8 @@ export const captureThought = internalAction({
     }
 
     const metadata: Infer<typeof thoughtMetadata> =
-      classification?.action === "ADD" && analysis
+      (classification?.action === "ADD" || classification?.action === "ASK") &&
+      analysis
         ? analysis.metadata
         : fallbackThoughtMetadata(content);
     const contextualEmbedding: number[] = await ctx.runAction(

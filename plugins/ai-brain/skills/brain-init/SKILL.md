@@ -134,4 +134,4 @@ Report:
 - duplicates left unchanged
 - candidates not stored and why
 
-End by saying that future direct durable facts can be captured automatically; connector-derived information will continue to require confirmation.
+End by saying that future direct durable facts can be captured automatically; connector-derived facts need confirmation unless the user's own instructions give standing permission to save what is verified at the source.

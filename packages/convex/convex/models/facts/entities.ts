@@ -625,6 +625,7 @@ export async function updateEntityDetails(
       fact.predicate,
       fact.value,
       objectEntity,
+      fact.period,
     );
     const searchTextChanged = fact.searchText !== searchText;
     if (fact.statement !== statement || searchTextChanged) {
@@ -784,6 +785,7 @@ export async function mergeEntitiesModel(
       fact.predicate,
       updatedValue,
       objectEntity,
+      fact.period,
     );
     const valueChanged =
       fact.value.type === "entity" && fact.value.entityId === source._id;
@@ -824,6 +826,7 @@ export async function mergeEntitiesModel(
     .map((fact) => ({
       id: fact._id,
       predicate: fact.predicate,
+      period: fact.period,
       valueKey: factValueKey(
         fact.value.type === "entity" && fact.value.entityId === source._id
           ? { type: "entity", entityId: target._id }
@@ -853,6 +856,7 @@ export async function mergeEntitiesModel(
       fact.predicate,
       updatedValue,
       objectEntity,
+      fact.period,
     );
 
     const valueKey = factValueKey(updatedValue);
@@ -865,6 +869,7 @@ export async function mergeEntitiesModel(
         ? targetCurrentFacts.find(
             (existing) =>
               existing.predicate === fact.predicate &&
+              existing.period === fact.period &&
               existing.valueKey === valueKey &&
               validityWindowCovers(existing, fact),
           )
@@ -898,6 +903,7 @@ export async function mergeEntitiesModel(
         targetCurrentFacts.push({
           id: fact._id,
           predicate: fact.predicate,
+          period: fact.period,
           valueKey,
           validFrom: fact.validFrom,
           validTo: fact.validTo,
@@ -924,6 +930,7 @@ export async function mergeEntitiesModel(
       fact.predicate,
       updatedValue,
       updatedTarget,
+      fact.period,
     );
     const searchTextChanged = fact.searchText !== searchText;
     await ctx.db.patch(fact._id, {

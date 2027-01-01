@@ -75,6 +75,18 @@ memories on their own, without a query and without running a search, so a
 client can load standing context at the start of a session; the Claude Code
 plugin's SessionStart hook uses it to inject that context unprompted.
 
+Facts found in email, files, accounts, or websites are saved only with the
+user's permission: a preview they approve, or standing permission in their own
+instructions to save what was verified at the source. Both are stored as
+`user_confirmed` with a `sourceRef` naming the source, never as `user_stated`.
+
+A yearly figure keeps its year as the fact's `period`. `consulting_income_2026`
+is stored as `consulting_income` for 2026, next to 2025 rather than replacing
+it, and stays current after the year ends. When `remember` cannot fit a
+statement into a structured fact, it saves the original wording as a thought
+and says so in the receipt. Secrets, derived ages, and statements that need a
+question answered first are never saved that way.
+
 Precise facts are account-isolated, source-labelled, and optionally associated
 with an import batch. A single-valued fact change creates a new current record
 and preserves the former record as `superseded`; a correction marks the

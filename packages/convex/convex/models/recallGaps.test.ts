@@ -180,6 +180,22 @@ describe("stale", () => {
 });
 
 describe("conflict", () => {
+  test("figures for different years do not disagree", () => {
+    const yearly = (id: string, value: string, period: string) =>
+      fact(id, avery, "consulting_income", value, {
+        period,
+        cardinality: "single",
+      });
+    const conflicts = (...facts: GapFact[]) =>
+      gaps({ query: "consulting income", relevanceFacts: facts }).filter(
+        (gap) => gap.kind === "conflict",
+      );
+    expect(conflicts(yearly("a", "1", "2025"), yearly("b", "2", "2026"))).toEqual([]);
+    expect(
+      conflicts(yearly("a", "1", "2026"), yearly("b", "2", "2026")),
+    ).toHaveLength(1);
+  });
+
   test("reports two current facts that disagree on one subject and predicate", () => {
     const [gap] = gaps({
       relevanceFacts: [

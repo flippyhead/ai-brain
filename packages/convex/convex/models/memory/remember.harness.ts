@@ -63,11 +63,13 @@ export function rawTextValue(text: string | null) {
 /**
  * Answers router calls with whatever `route` returns for the context the model
  * was sent, and returns those contexts. Texts are unrelated in meaning unless
- * `topicOf` puts them on the same topic number.
+ * `topicOf` puts them on the same topic number. `analysis` answers the
+ * narrative admission check; null makes that check fail.
  */
 export function stubRouter(
   route: (request: RouterRequest) => RawRouteItem[],
   topicOf: (text: string) => number | undefined = () => undefined,
+  analysis?: Record<string, unknown> | null,
 ): RouterRequest[] {
   process.env.OPENAI_API_KEY = "test-openai-key";
   process.env.ANTHROPIC_API_KEY = "test-anthropic-key";
@@ -96,6 +98,22 @@ export function stubRouter(
       messages: Array<{ content: string }>;
     };
     if (!body.system?.includes("You route plain-language user notes")) {
+      if (analysis === null) return new Response("down", { status: 503 });
+      if (analysis) {
+        const text = JSON.stringify({
+          relatedThoughtIds: [],
+          replacementContent: null,
+          metadata: {
+            type: "reference",
+            topics: [],
+            people: [],
+            actionItems: [],
+            summary: "Stubbed summary",
+          },
+          ...analysis,
+        });
+        return reply({ content: [{ type: "text", text }] });
+      }
       throw new Error("Only router calls are stubbed");
     }
     const message = body.messages[0]!.content;

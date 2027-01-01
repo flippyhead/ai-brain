@@ -207,6 +207,7 @@ export const describeRouterFacts = internalQuery({
         subjectEntityId: fact.subjectEntityId as string,
         subjectKind: subject?.kind ?? "other",
         predicate: fact.predicate,
+        period: fact.period,
         domains: fact.domains ?? [],
         ...(fact.validTo === undefined
           ? {}
@@ -220,6 +221,7 @@ export const describeRouterFacts = internalQuery({
           .map((other) => ({
             id: other._id as string,
             statement: other.statement,
+            period: other.period,
           })),
       });
     }

@@ -41,6 +41,9 @@ describe("entities UI helpers", () => {
 
   test("formats predicates and typed fact values", () => {
     expect(formatPredicate("date_of_birth")).toBe("date of birth");
+    expect(formatPredicate("consulting_income", "2026")).toBe(
+      "consulting income (2026)",
+    );
     expect(formatFactValue({ type: "date", value: "2009-05-12" })).toBe(
       "2009-05-12",
     );

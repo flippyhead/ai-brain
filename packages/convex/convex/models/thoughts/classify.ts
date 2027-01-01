@@ -120,7 +120,7 @@ Admission rules:
 - ASK for precise names, exact dates, providers, schools, employers, locations, scalar preferences, or relationships so the client can route them to remember_fact.
 - SKIP current ages and other derived values. An exact date of birth belongs in remember_fact only when explicitly known.
 - SKIP single mentions, vendor/company lists, completed-task catalogs, activity logs, small talk, speculative ideas presented only for discussion, credentials, and secrets.
-- Connector observations and inferences are never ADD unless the input says the user explicitly confirmed the exact candidate.
+- Inferences are never ADD. Connector observations are ADD only when sourceType is user_confirmed: the user approved that item, or has told the assistant to save what it verifies at the source.
 - Do not infer relationships, roles, preferences, permanence, or dates.
 
 Never delete or overwrite an existing memory. SUPERSEDE and RETRACT create a new current memory and preserve the affected memories as linked history.

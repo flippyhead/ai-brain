@@ -28,6 +28,8 @@ export type GapFact = {
   id: string;
   subject: GapSubject | null;
   predicate: string;
+  /** The year this value is for. Different years do not disagree. */
+  period?: string;
   value: unknown;
   statement: string;
   status: GapMemoryStatus;
@@ -334,7 +336,7 @@ function namesUnknownSubject(
 function pairKey(fact: GapFact): string | undefined {
   return fact.subject === null
     ? undefined
-    : `${fact.subject.key} ${fact.predicate}`;
+    : `${fact.subject.key} ${fact.predicate} ${fact.period ?? ""}`;
 }
 
 function emptyGap(input: RecallGapInput): RecallGap | undefined {
