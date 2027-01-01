@@ -245,7 +245,10 @@ export const remember = internalAction({
         try {
           const result = await rememberFactWithEmbedding(ctx, args.userId, {
             subject: plan.subject,
-            predicate: plan.predicate,
+            // The fact store owns the split, and takes the year back out.
+            predicate: plan.period
+              ? `${plan.predicate}_${plan.period}`
+              : plan.predicate,
             value: plan.value,
             sourceType:
               args.sourceType === "user_confirmed"
@@ -270,6 +273,8 @@ export const remember = internalAction({
             citation: `fact:${result.factId}`,
             statement: result.statement,
             predicate: plan.predicate,
+            ...(plan.period ? { period: plan.period } : {}),
+            ...(plan.note ? { reason: plan.note } : {}),
             ...(plan.newPredicate ? { newPredicate: true } : {}),
             domains: plan.domains,
             links: [],
@@ -316,6 +321,7 @@ export const remember = internalAction({
             observedAt: args.observedAt,
             domains: plan.domains.length > 0 ? plan.domains : undefined,
             reviewAt: plan.reviewAt,
+            fallback: plan.fallback,
           },
         );
 
@@ -363,6 +369,13 @@ export const remember = internalAction({
           }));
         }
 
+        const reason = [
+          result.operationSummary,
+          // The note says the statement was saved, so only when it was.
+          result.thoughtId ? plan.note : undefined,
+        ]
+          .filter(Boolean)
+          .join(". ");
         outcomes.push({
           kind: "thought",
           disposition: result.disposition,
@@ -378,7 +391,8 @@ export const remember = internalAction({
           ...(plan.reviewAt !== undefined
             ? { reviewAt: new Date(plan.reviewAt).toISOString().slice(0, 10) }
             : {}),
-          ...(result.operationSummary ? { reason: result.operationSummary } : {}),
+          ...(plan.fallback ? { fallback: true as const } : {}),
+          ...(reason ? { reason } : {}),
         });
       } catch (error) {
         outcomes.push({

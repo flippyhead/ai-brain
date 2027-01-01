@@ -11,6 +11,10 @@ typed entity relationships and coherent narrative memories separately.
 Captures are deduplicated. When something changes, the new current fact or
 memory is linked to the former record, which remains available as explicit
 history rather than being overwritten.
+Facts found in email, files, or other connected sources are previewed for your
+approval first. To have Claude save what it verifies there without asking, say so
+in your own instructions (for example in `~/.claude/CLAUDE.md`). Those saves are
+marked `user_confirmed` with the source, so they stay separate from what you said.
 For relevant prompts, the server also asks the client to recall a core fact
 plus query-specific current context before answering. Both behaviors
 remain client-mediated: the server cannot see a conversation unless the client

@@ -46,6 +46,7 @@ const classificationResponseSchema = {
   relatedThoughtIds: v.array(v.string()),
   reason: v.string(),
   replacementContent: v.optional(v.string()),
+  contradictsFact: v.optional(v.boolean()),
 };
 
 type CandidateThought = {
@@ -82,6 +83,7 @@ const ANALYSIS_JSON_SCHEMA = {
     },
     relatedThoughtIds: { type: "array", items: { type: "string" } },
     reason: { type: "string" },
+    contradictsFact: { type: "boolean" },
     replacementContent: { type: ["string", "null"] },
     metadata: {
       type: "object",
@@ -100,6 +102,7 @@ const ANALYSIS_JSON_SCHEMA = {
     "action",
     "relatedThoughtIds",
     "reason",
+    "contradictsFact",
     "replacementContent",
     "metadata",
   ],
@@ -120,7 +123,7 @@ Admission rules:
 - ASK for precise names, exact dates, providers, schools, employers, locations, scalar preferences, or relationships so the client can route them to remember_fact.
 - SKIP current ages and other derived values. An exact date of birth belongs in remember_fact only when explicitly known.
 - SKIP single mentions, vendor/company lists, completed-task catalogs, activity logs, small talk, speculative ideas presented only for discussion, credentials, and secrets.
-- Connector observations and inferences are never ADD unless the input says the user explicitly confirmed the exact candidate.
+- Inferences are never ADD. Connector observations are ADD only when sourceType is user_confirmed: the user approved that item, or has told the assistant to save what it verifies at the source.
 - Do not infer relationships, roles, preferences, permanence, or dates.
 
 Never delete or overwrite an existing memory. SUPERSEDE and RETRACT create a new current memory and preserve the affected memories as linked history.
@@ -138,7 +141,8 @@ For RETRACT:
 
 Structured facts own the attributes they record. existingStructuredFacts lists current facts that already cover part of this subject.
 - If the new content only restates what a structured fact already records, return NOOP and cite that fact's id. Do not store a narrative duplicate of a structured fact.
-- If the new content contradicts a structured fact, return ASK so the client can correct the fact through remember_fact rather than storing a competing narrative memory.
+- If the new content contradicts a structured fact, return ASK with contradictsFact true, so the client can correct the fact through remember_fact rather than storing a competing narrative memory.
+- contradictsFact is true only when the new content and a structured fact cannot both be true. It is false in every other case, including when they are only related or may be compatible. A figure for another year, for a span of several years, for one source within a total, or for a different attribute can be true alongside the fact. Example: "The cabin brought in $4,000 over 2022 and 2023" does not contradict "rental income: 30000 USD (2023)", because one is a single source over two years and the other is a total for one year.
 
 For NOOP, include the single existing thought id, or structured fact id, that already captures the information and set replacementContent to null.
 For ADD, ASK, and SKIP, relatedThoughtIds must be empty and replacementContent must be null.

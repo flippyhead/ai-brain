@@ -190,7 +190,7 @@ describe("remember router pure pipeline", () => {
     });
   });
 
-  test("downgrades rule violations, unknown domains, and hallucinated citations instead of storing", () => {
+  test("drops unknown domains, and downgrades rule violations and hallucinated citations", () => {
     const ctx = baseContext();
     const steps = verifyMemoryRoute(
       {
@@ -275,8 +275,8 @@ describe("remember router pure pipeline", () => {
 
     expect(steps).not.toBeNull();
     expect(steps![0]).toMatchObject({
-      status: "outcome",
-      outcome: { disposition: "needs_confirmation", rule: "unknown_domain" },
+      status: "apply",
+      plan: { kind: "fact", predicate: "role", domains: [] },
     });
     expect(steps![1]).toMatchObject({
       status: "outcome",
@@ -291,7 +291,7 @@ describe("remember router pure pipeline", () => {
     });
   });
 
-  test("rejects invalid validity dates and reversed validity windows instead of stripping bounds", () => {
+  test("keeps the original statement instead of stripping invalid or reversed validity dates", () => {
     const ctx = baseContext();
     const steps = verifyMemoryRoute(
       {
@@ -353,17 +353,14 @@ describe("remember router pure pipeline", () => {
     );
 
     expect(steps).not.toBeNull();
+    expect(steps).toHaveLength(1);
     expect(steps![0]).toMatchObject({
-      status: "outcome",
-      outcome: {
-        disposition: "needs_confirmation",
-        reason: "validFrom must be earlier than validTo",
-      },
-    });
-    expect(steps![1]).toMatchObject({
-      status: "outcome",
-      outcome: {
-        disposition: "needs_confirmation",
+      status: "apply",
+      plan: {
+        kind: "thought",
+        content: ctx.content,
+        fallback: true,
+        note: expect.stringContaining("validFrom must be earlier than validTo"),
       },
     });
   });

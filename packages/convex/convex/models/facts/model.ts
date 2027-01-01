@@ -16,6 +16,7 @@ import {
   checkFactRules,
   MemoryRuleError,
   sortDueLast,
+  splitPredicateYear,
 } from "../memory/memoryRules";
 import {
   entityKind,
@@ -38,16 +39,12 @@ const SOURCE_REF_MAX_CHARS = 500;
 const BATCH_ID_MAX_CHARS = 160;
 const PREDICATE_PATTERN = /^[a-z][a-z0-9_]{1,63}$/;
 const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
-const DERIVED_OR_SENSITIVE_PREDICATES = new Set([
-  "age",
-  "current_age",
-  "years_old",
-  "password",
-  "api_key",
-  "access_token",
-  "refresh_token",
-  "secret",
-]);
+// Both are matched against a predicate's letters alone, so no spelling of
+// "api-key", "DBPassword" or "password_2025_2026" hides what it names.
+const DERIVED_PREDICATES = new Set(["age", "currentage", "yearsold"]);
+// The exceptions name things that are not themselves secret.
+const SECRET_PREDICATE =
+  /(?:password|apikey|accesstoken|refreshtoken|secret(?!ar))(?!s?(?:manager|policy|santa))/;
 
 function boundedText(value: string, label: string, maxChars: number): string {
   const normalized = value.trim();
@@ -99,6 +96,27 @@ export function normalizeEntityKey(
   return normalized;
 }
 
+/** Why a predicate is never stored whatever its value, if it is not. */
+export function forbiddenPredicate(
+  raw: string,
+): { kind: "derived" | "secret"; message: string } | undefined {
+  const predicate = raw.toLocaleLowerCase("en-US").replace(/[^a-z]/g, "");
+  if (DERIVED_PREDICATES.has(predicate)) {
+    return {
+      kind: "derived",
+      message:
+        "Do not store a derived age. Store date_of_birth only when the exact date was explicitly stated or confirmed.",
+    };
+  }
+  if (SECRET_PREDICATE.test(predicate)) {
+    return {
+      kind: "secret",
+      message: "Credentials and secrets must not be stored as facts",
+    };
+  }
+  return undefined;
+}
+
 export function normalizePredicate(predicate: string): string {
   const normalized = predicate.trim().toLocaleLowerCase("en-US");
   if (!PREDICATE_PATTERN.test(normalized)) {
@@ -106,14 +124,8 @@ export function normalizePredicate(predicate: string): string {
       "Predicate must be 2-64 lowercase letters, numbers, or underscores",
     );
   }
-  if (DERIVED_OR_SENSITIVE_PREDICATES.has(normalized)) {
-    if (["age", "current_age", "years_old"].includes(normalized)) {
-      throw new Error(
-        "Do not store a derived age. Store date_of_birth only when the exact date was explicitly stated or confirmed.",
-      );
-    }
-    throw new Error("Credentials and secrets must not be stored as facts");
-  }
+  const forbidden = forbiddenPredicate(predicate);
+  if (forbidden) throw new Error(forbidden.message);
   return normalized;
 }
 
@@ -502,8 +514,9 @@ export function buildFactText(
   predicate: string,
   value: Doc<"facts">["value"],
   objectEntity: Pick<Doc<"entities">, "key" | "canonicalName" | "aliases"> | null,
+  period?: string,
 ): { statement: string; searchText: string } {
-  const displayedValue = displayFactValue(value, objectEntity as Doc<"entities"> | null);
+  const displayedValue = `${displayFactValue(value, objectEntity as Doc<"entities"> | null)}${period ? ` (${period})` : ""}`;
   const statement = `${subject.canonicalName} — ${predicateLabel(predicate)}: ${displayedValue}.`;
   const searchText = [
     subject.key,
@@ -623,12 +636,38 @@ export type RememberFactArgs = {
   reviewAt?: number;
 };
 
+/**
+ * Drops validity dates that only restate the period's start or end. Kept, they would hide a
+ * yearly total from recall the day the year ended.
+ */
+function withoutPeriodWindow(
+  args: RememberFactArgs,
+  period: string,
+): RememberFactArgs {
+  const start = Date.UTC(Number(period), 0, 1);
+  const end = Date.UTC(Number(period) + 1, 0, 1);
+  const { validFrom, validTo } = args;
+  return {
+    ...args,
+    validFrom: validFrom === start ? undefined : validFrom,
+    // "Through December 31" arrives as any time that day, or the next midnight.
+    validTo:
+      validTo !== undefined && validTo >= end - DAY_MS && validTo <= end
+        ? undefined
+        : validTo,
+  };
+}
+
 export async function rememberFact(
   ctx: MutationCtx,
   userId: Id<"users">,
-  args: RememberFactArgs,
+  input: RememberFactArgs,
 ) {
-  assertValidMemoryValidity(args);
+  assertValidMemoryValidity(input);
+  const { predicate: basePredicate, period } = splitPredicateYear(
+    input.predicate,
+  );
+  const args = period ? withoutPeriodWindow(input, period) : input;
   if (args.observedAt !== undefined && !Number.isFinite(args.observedAt)) {
     throw new Error("observedAt must be a finite timestamp");
   }
@@ -636,7 +675,7 @@ export async function rememberFact(
     throw new Error("reviewAt must be a finite timestamp");
   }
   const subject = await resolveEntity(ctx, userId, args.subject);
-  const predicate = normalizePredicate(args.predicate);
+  const predicate = normalizePredicate(basePredicate);
   const ruleViolation = checkFactRules(
     {
       predicate,
@@ -663,6 +702,7 @@ export async function rememberFact(
     predicate,
     value,
     objectEntity,
+    period,
   );
   const sourceRef = normalizeOptionalText(
     args.sourceRef,
@@ -680,16 +720,18 @@ export async function rememberFact(
     500,
   );
 
-  const current = await ctx.db
-    .query("facts")
-    .withIndex("by_userId_subject_predicate_status", (q) =>
-      q
-        .eq("userId", userId)
-        .eq("subjectEntityId", subject._id)
-        .eq("predicate", predicate)
-        .eq("status", "current"),
-    )
-    .collect();
+  const current = (
+    await ctx.db
+      .query("facts")
+      .withIndex("by_userId_subject_predicate_status", (q) =>
+        q
+          .eq("userId", userId)
+          .eq("subjectEntityId", subject._id)
+          .eq("predicate", predicate)
+          .eq("status", "current"),
+      )
+      .collect()
+  ).filter((fact) => fact.period === period);
   const valueKey = factValueKey(value);
   const duplicate = current.find(
     (fact) =>
@@ -765,6 +807,7 @@ export async function rememberFact(
     userId,
     subjectEntityId: subject._id,
     predicate,
+    period,
     value,
     statement,
     searchText,
@@ -869,6 +912,7 @@ export async function hydrateFact(ctx: QueryCtx, fact: Doc<"facts">) {
             aliases: subject.aliases,
           },
     predicate: fact.predicate,
+    period: fact.period,
     value:
       fact.value.type === "entity"
         ? {

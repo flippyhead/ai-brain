@@ -802,7 +802,7 @@ export function EntityProfilePanel({
                             marginRight: 8,
                           }}
                         >
-                          {formatPredicate(fact.predicate)}:
+                          {formatPredicate(fact.predicate, fact.period)}:
                         </span>
                         {valueEntity ? (
                           <button
@@ -958,7 +958,7 @@ export function EntityProfilePanel({
                       <strong>Unknown</strong>
                     )}{" "}
                     <span style={{ color: "#666" }}>
-                      — {formatPredicate(fact.predicate)}:
+                      — {formatPredicate(fact.predicate, fact.period)}:
                     </span>{" "}
                     <span>{entity?.canonicalName ?? profile.lookupName}</span>
                     {isHistorical && (

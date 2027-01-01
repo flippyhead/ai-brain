@@ -12,11 +12,13 @@
  */
 
 import {
+  MAX_CAPTURE_CONTENT_CHARS,
   normalizeCaptureContent,
   THOUGHT_TYPES,
   type ThoughtType,
 } from "../thoughts/memoryAnalysis";
 import {
+  forbiddenPredicate,
   normalizeEntityKey,
   normalizeIsoDate,
   normalizePredicate,
@@ -32,12 +34,14 @@ import {
   checkThoughtRules,
   futureReviewAt,
   MAX_FACT_TEXT_VALUE_CHARS,
+  splitPredicateYear,
   type MemoryRuleCode,
 } from "./memoryRules";
+import { MAX_MEMORY_DOMAINS } from "./domains";
 import { isSelfWord, ME_NOT_SET_MESSAGE, selectsSelf } from "../facts/identity";
 import { catalogPredicate, listCatalogPredicates } from "./predicateCatalog";
 
-export const MEMORY_ROUTER_PROMPT_VERSION = "memory-router-2026-12-23.1";
+export const MEMORY_ROUTER_PROMPT_VERSION = "memory-router-2026-12-31.1";
 export const MEMORY_ROUTER_MODEL = "claude-haiku-4-5-20251001";
 export const ANTHROPIC_MESSAGES_URL = "https://api.anthropic.com/v1/messages";
 export const ANTHROPIC_API_VERSION = "2023-06-01";
@@ -95,7 +99,11 @@ export type RememberOutcomeItem = {
   citation?: string;
   statement?: string;
   predicate?: string;
+  /** The year this value is for; other years are kept beside it. */
+  period?: string;
   newPredicate?: boolean;
+  /** The original statement, kept because no structured fact could hold it. */
+  fallback?: true;
   domains: string[];
   links: RememberOutcomeLink[];
   reviewAt?: string;
@@ -185,6 +193,7 @@ export type RouterFact = {
   subjectEntityId: string;
   subjectKind: EntityKind;
   predicate: string;
+  period?: string;
   domains: string[];
   /** YYYY-MM-DD, when the fact already has a stated end. */
   endsOn?: string;
@@ -192,7 +201,7 @@ export type RouterFact = {
    * Other current facts with the same subject and predicate, shown to the
    * model or not. Ending one of several has to say which.
    */
-  siblings?: Array<{ id: string; statement: string }>;
+  siblings?: Array<{ id: string; statement: string; period?: string }>;
 };
 
 export type RouterThought = {
@@ -401,7 +410,8 @@ Split the input into 1-${MAX_ROUTE_ITEMS} atomic items. Choose one kind per item
    - Reuse an existing entity key from knownEntities for a clear name or alias match. For new entities use null rather than inventing keys. If a name could mean several entities, ask which one.
    - A fact the user states about themselves ("my dentist is ...", "I work at ...") has the user as its subject; see "Who the user is".
    - Reuse a predicate from offeredPredicates (catalog or inUse) whenever one fits; otherwise invent a clean lowercase snake_case predicate.
-   - Never put a 4-digit year into a predicate (use the base predicate + validFrom YYYY-MM-DD).
+   - When a value is the figure for one calendar or tax year (income, costs, tax paid, a budget), end the predicate with that year: consulting_income_2026. Do this for a reused predicate too. The server keeps each year's value separately. Leave validFrom and validTo null for these.
+   - Put no year in any other predicate. When something became true belongs in validFrom (YYYY-MM-DD).
    - Never store a derived age; store date_of_birth only when an exact YYYY-MM-DD date was given.
    - Relationship predicates (spouse, partner, parent, child, sibling, guardian, emergency_contact) MUST use value.type = "entity".
    - Keep text fact values <= ${MAX_FACT_TEXT_VALUE_CHARS} characters; longer explanations belong in "thought".
@@ -565,6 +575,7 @@ export type VerifiedFactPlan = {
   kind: "fact";
   subject: EntitySelector;
   predicate: string;
+  period?: string;
   value: FactValueInput;
   cardinality?: "single" | "multiple";
   changeKind?: "changed" | "corrected";
@@ -574,6 +585,8 @@ export type VerifiedFactPlan = {
   domains: string[];
   reviewAt?: number;
   newPredicate: boolean;
+  /** What the server adjusted to store this, for the receipt. */
+  note?: string;
 };
 
 export type VerifiedThoughtPlan = {
@@ -585,6 +598,8 @@ export type VerifiedThoughtPlan = {
   domains: string[];
   reviewAt?: number;
   linkedEntities: EntitySelector[];
+  note?: string;
+  fallback?: true;
 };
 
 export type VerifiedEndingPlan = Ending<"end"> | Ending<"retract">;
@@ -604,7 +619,12 @@ export type VerifiedRouteStep =
       status: "apply";
       plan: VerifiedFactPlan | VerifiedThoughtPlan | VerifiedEndingPlan;
     }
-  | { status: "outcome"; outcome: RememberOutcomeItem };
+  | {
+      status: "outcome";
+      outcome: RememberOutcomeItem;
+      /** Well grounded, but in a form structured storage cannot hold. */
+      unfit?: true;
+    };
 
 function parseOptionalValidityDate(
   value: unknown,
@@ -975,6 +995,77 @@ function verifyEnding(
   };
 }
 
+/** Whether `fact` has other values side by side for the same period. */
+function holdsSeveral(fact: RouterFact): boolean {
+  return (fact.siblings ?? []).some((other) => other.period === fact.period);
+}
+
+/** The suggested domains this account has, at most the number allowed. */
+function keepKnownDomains(
+  raw: unknown,
+  allowed: readonly string[],
+): { domains: string[]; note?: string } {
+  const suggested: unknown[] = Array.isArray(raw) ? raw : [];
+  const known = new Set<string>();
+  for (const domain of suggested) {
+    const check = checkMemoryDomains([domain], allowed);
+    if (check.ok) known.add(check.domains[0]!);
+  }
+  const domains = [...known].slice(0, MAX_MEMORY_DOMAINS);
+  return suggested.length > 0 && domains.length < new Set(suggested).size
+    ? { domains, note: "Suggested domains this account cannot use were left off" }
+    : { domains };
+}
+
+/**
+ * Replaces items that failed only on form with one thought holding the user's
+ * original statement. That statement covers the whole note, so it is withheld
+ * when any other part was refused, skipped, or needs an answer first: storing
+ * it would let that part in through the side door.
+ */
+function keepOriginalStatement(
+  steps: VerifiedRouteStep[],
+  context: MemoryRouterContext,
+): VerifiedRouteStep[] {
+  const unfit = steps.flatMap((step) =>
+    step.status === "outcome" && step.unfit ? [step.outcome] : [],
+  );
+  const held = steps.some(
+    (step) =>
+      step.status === "outcome" &&
+      !step.unfit &&
+      step.outcome.disposition !== "duplicate",
+  );
+  if (unfit.length === 0 || held) return steps;
+  // An assistant's own words must still pass the grounding check as written.
+  if (context.sourceType === "assistant_commitment") return steps;
+
+  const withAbout = context.about
+    ? `About ${context.about}: ${context.content}`
+    : context.content;
+  const why = [...new Set(unfit.map((item) => item.reason))].join("; ");
+  return [
+    ...steps.filter((step) => !(step.status === "outcome" && step.unfit)),
+    {
+      status: "apply",
+      plan: {
+        kind: "thought",
+        content:
+          withAbout.length <= MAX_CAPTURE_CONTENT_CHARS
+            ? withAbout
+            : context.content,
+        domains: [...new Set(unfit.flatMap((item) => item.domains))].slice(
+          0,
+          MAX_MEMORY_DOMAINS,
+        ),
+        linkedEntities: [],
+        fallback: true,
+        note: `This did not fit a structured fact (${why}), so the original statement was saved as a thought`,
+      },
+    },
+  ];
+}
+
 export function verifyMemoryRoute(
   raw: unknown,
   context: MemoryRouterContext,
@@ -1012,14 +1103,18 @@ export function verifyMemoryRoute(
       (entity) => entity.id === cited?.subjectEntityId,
     )?.key;
     // One of several values: the others show a new value replaces nothing.
-    if (!cited || !subjectKey || cited.siblings?.length) return undefined;
-    return (items as Array<Record<string, unknown> | null>).find(
-      (other) =>
-        other?.kind === "fact" &&
-        other.cardinality !== "multiple" &&
-        other.predicate === cited.predicate &&
-        parseEntitySelector(other.subject, knownByKey)?.key === subjectKey,
-    );
+    if (!cited || !subjectKey || holdsSeveral(cited)) return undefined;
+    return (items as Array<Record<string, unknown> | null>).find((other) => {
+      if (other?.kind !== "fact" || other.cardinality === "multiple") {
+        return false;
+      }
+      const named = splitPredicateYear(String(other.predicate));
+      return (
+        named.predicate === cited.predicate &&
+        named.period === cited.period &&
+        parseEntitySelector(other.subject, knownByKey)?.key === subjectKey
+      );
+    });
   };
   // Storing the new value already retires the old one, so the ending is
   // dropped. What it says about the old value, that it was never true, is kept.
@@ -1055,6 +1150,28 @@ export function verifyMemoryRoute(
       return null;
     }
 
+    // Before any check of form, so a malformed secret is refused as a secret.
+    const factPredicate =
+      kind === "fact" && typeof item.predicate === "string"
+        ? item.predicate
+        : "";
+    const named = splitPredicateYear(factPredicate);
+    const forbidden = forbiddenPredicate(factPredicate);
+    if (forbidden) {
+      steps.push({
+        status: "outcome",
+        outcome: {
+          kind: "fact",
+          disposition: forbidden.kind === "secret" ? "refused" : "needs_confirmation",
+          domains: [],
+          links: [],
+          ...(forbidden.kind === "secret" ? { rule: "credential" } : {}),
+          reason: forbidden.message,
+        },
+      });
+      continue;
+    }
+
     const citedId =
       typeof item.citedId === "string" && item.citedId.trim()
         ? item.citedId.trim()
@@ -1062,6 +1179,7 @@ export function verifyMemoryRoute(
     if (citedId && !knownCitations.has(citedId)) {
       steps.push({
         status: "outcome",
+        ...(kind === "fact" || kind === "thought" ? { unfit: true } : {}),
         outcome: {
           kind,
           disposition: "needs_confirmation",
@@ -1117,25 +1235,8 @@ export function verifyMemoryRoute(
       continue;
     }
 
-    // Both "fact" and "thought" validate domains against the account's active list.
-    const domainCheck = checkMemoryDomains(
-      Array.isArray(item.domains) ? item.domains : [],
-      context.allowedDomains,
-    );
-    if (!domainCheck.ok) {
-      steps.push({
-        status: "outcome",
-        outcome: {
-          kind,
-          disposition: "needs_confirmation",
-          domains: [],
-          links: [],
-          rule: domainCheck.violation.rule,
-          reason: domainCheck.violation.message,
-        },
-      });
-      continue;
-    }
+    // A domain is only a label: a wrong one is dropped, never the memory.
+    const domainCheck = keepKnownDomains(item.domains, context.allowedDomains);
 
     const reviewAtMs = futureReviewAt(item.reviewAt, context.now) ?? undefined;
     const validFromParsed = parseOptionalValidityDate(
@@ -1146,6 +1247,7 @@ export function verifyMemoryRoute(
     if (!validFromParsed.ok || !validToParsed.ok) {
       steps.push({
         status: "outcome",
+        unfit: true,
         outcome: {
           kind,
           disposition: "needs_confirmation",
@@ -1169,6 +1271,7 @@ export function verifyMemoryRoute(
     ) {
       steps.push({
         status: "outcome",
+        unfit: true,
         outcome: {
           kind,
           disposition: "needs_confirmation",
@@ -1215,6 +1318,7 @@ export function verifyMemoryRoute(
       if (!subject || !value || !rawPredicate.trim()) {
         steps.push({
           status: "outcome",
+          unfit: true,
           outcome: {
             kind: "fact",
             disposition: "needs_confirmation",
@@ -1227,12 +1331,14 @@ export function verifyMemoryRoute(
         continue;
       }
 
+      const { period } = named;
       let predicate: string;
       try {
-        predicate = normalizePredicate(rawPredicate);
+        predicate = normalizePredicate(named.predicate);
       } catch (error) {
         steps.push({
           status: "outcome",
+          unfit: true,
           outcome: {
             kind: "fact",
             disposition: "needs_confirmation",
@@ -1270,6 +1376,7 @@ export function verifyMemoryRoute(
       if (violation) {
         steps.push({
           status: "outcome",
+          ...(violation.rule === "credential" ? {} : { unfit: true }),
           outcome: {
             kind: "fact",
             disposition:
@@ -1290,14 +1397,15 @@ export function verifyMemoryRoute(
       const inUse = inUseByKind.get(subject.kind)?.has(predicate) ?? false;
       // Values already held side by side prove this allows several. Storing
       // one more as "single" would retire every one the note left out.
-      const holdsSeveral = context.facts.some(
+      const alreadySeveral = context.facts.some(
         (fact) =>
           fact.predicate === predicate &&
-          (fact.siblings?.length ?? 0) > 0 &&
+          fact.period === period &&
+          holdsSeveral(fact) &&
           context.entities.find((e) => e.id === fact.subjectEntityId)?.key ===
             subject.key,
       );
-      const cardinality = holdsSeveral
+      const cardinality = alreadySeveral
         ? "multiple"
         : item.cardinality === "single" || item.cardinality === "multiple"
           ? item.cardinality
@@ -1310,6 +1418,13 @@ export function verifyMemoryRoute(
         typeof item.changeReason === "string" && item.changeReason.trim()
           ? item.changeReason.trim()
           : undefined;
+
+      const notes = [
+        ...(period === undefined
+          ? []
+          : [`Stored as the ${period} value; other years are kept separately`]),
+        ...(domainCheck.note ? [domainCheck.note] : []),
+      ];
 
       steps.push({
         status: "apply",
@@ -1326,6 +1441,8 @@ export function verifyMemoryRoute(
           domains: domainCheck.domains,
           reviewAt: reviewAtMs,
           newPredicate: !inCatalog && !inUse,
+          ...(period === undefined ? {} : { period }),
+          ...(notes.length > 0 ? { note: notes.join(". ") } : {}),
         },
       });
       continue;
@@ -1340,6 +1457,7 @@ export function verifyMemoryRoute(
     } catch (error) {
       steps.push({
         status: "outcome",
+        unfit: true,
         outcome: {
           kind: "thought",
           disposition: "needs_confirmation",
@@ -1412,11 +1530,12 @@ export function verifyMemoryRoute(
         domains: domainCheck.domains,
         reviewAt: reviewAtMs,
         linkedEntities,
+        ...(domainCheck.note ? { note: domainCheck.note } : {}),
       },
     });
   }
 
-  return steps;
+  return keepOriginalStatement(steps, context);
 }
 
 // ---------------------------------------------------------------------------
@@ -1451,7 +1570,12 @@ export function buildRememberSummary(
     if (thoughts > 0) {
       labels.push(`${thoughts} ${thoughts === 1 ? "thought" : "thoughts"}`);
     }
-    parts.push(`Saved ${labels.join(" and ")}`);
+    const keptWhole = saved.some(
+      (item) => item.fallback && item.disposition === "stored",
+    );
+    parts.push(
+      `Saved ${labels.join(" and ")}${keptWhole ? " (kept as your original statement because it did not fit a structured fact)" : ""}`,
+    );
   }
   let retired = 0;
   for (const [disposition, describe] of [

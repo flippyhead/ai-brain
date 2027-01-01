@@ -192,6 +192,7 @@ export async function restoreFact(
   ).filter(
     (other) =>
       other._id !== factId &&
+      other.period === fact.period &&
       (other.validTo === undefined || other.validTo > Date.now()),
   );
   const valueKey = factValueKey(fact.value);

@@ -118,6 +118,13 @@ export const factFields = {
   userId: v.id("users"),
   subjectEntityId: v.id("entities"),
   predicate: v.string(),
+  /**
+   * The year this value is for ("2026"), when the predicate has one per year.
+   * Values for different periods stand side by side; each is replaced only by
+   * a value for the same period. Not a validity window: a 2025 total is still
+   * the 2025 total after 2025 ends.
+   */
+  period: v.optional(v.string()),
   value: factValue,
   statement: v.string(),
   searchText: v.string(),

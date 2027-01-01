@@ -24,8 +24,9 @@ export interface UntrackedPerson {
   lastActivityAt: number;
 }
 
-export function formatPredicate(predicate: string): string {
-  return predicate.replaceAll("_", " ");
+export function formatPredicate(predicate: string, period?: string): string {
+  const label = predicate.replaceAll("_", " ");
+  return period ? `${label} (${period})` : label;
 }
 
 export function formatFactValue(
