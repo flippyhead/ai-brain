@@ -354,6 +354,10 @@ describe("remember keeps saves that fail only on format", () => {
     "password_for_vault",
     "apiKey",
     "passwords",
+    "DBPassword",
+    "AWSSecret",
+    "dbpassword",
+    "pass_word",
   ])(
     "the secret predicate %s is refused however it is written",
     async (name) => {
@@ -371,6 +375,31 @@ describe("remember keeps saves that fail only on format", () => {
       expect(await thoughts()).toHaveLength(0);
     },
   );
+
+  test.each(["DBPassword", "dbpassword_2026", "AWSSecret"])(
+    "remember_fact refuses the secret predicate %s",
+    async (predicate) => {
+      const { authed, facts } = await account();
+      stubRouter(() => []);
+      await expect(
+        authed.action(api.models.facts.mcpActions.remember, {
+          subject: { kind: "person", name: "Dana Reyes" },
+          predicate,
+          value: { type: "text", value: "marigold" },
+          sourceType: "user_stated",
+        }),
+      ).rejects.toThrow("Credentials and secrets");
+      expect(await facts()).toHaveLength(0);
+    },
+  );
+
+  test("a secretary is not a secret", async () => {
+    const { remember, facts } = await account();
+    await remember("My secretary is Robin", [
+      figure("secretary", 0, { value: rawTextValue("Robin") }),
+    ]);
+    expect(await facts()).toHaveLength(1);
+  });
 
   test("a predicate that only mentions passwords is stored", async () => {
     const { remember, facts } = await account();

@@ -39,11 +39,12 @@ const SOURCE_REF_MAX_CHARS = 500;
 const BATCH_ID_MAX_CHARS = 160;
 const PREDICATE_PATTERN = /^[a-z][a-z0-9_]{1,63}$/;
 const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
-const DERIVED_PREDICATES = new Set(["age", "current_age", "years_old"]);
-// A secret's name anywhere in the predicate, except in names for things that
-// are not themselves secret.
+// Both are matched against a predicate's letters alone, so no spelling of
+// "api-key", "DBPassword" or "password_2025_2026" hides what it names.
+const DERIVED_PREDICATES = new Set(["age", "currentage", "yearsold"]);
+// The exceptions name things that are not themselves secret.
 const SECRET_PREDICATE =
-  /(?:^|_)(?:passwords?|api_?keys?|access_?tokens?|refresh_?tokens?|secrets?)(?!_(?:manager|policy|santa)(?:_|$))(?:_|$)/;
+  /(?:password|apikey|accesstoken|refreshtoken|secret(?!ar))(?!s?(?:manager|policy|santa))/;
 
 function boundedText(value: string, label: string, maxChars: number): string {
   const normalized = value.trim();
@@ -99,14 +100,7 @@ export function normalizeEntityKey(
 export function forbiddenPredicate(
   raw: string,
 ): { kind: "derived" | "secret"; message: string } | undefined {
-  // Judged by its words alone: "api-key", "apiKey" and "password_2025_2026" are
-  // malformed predicates, but they still name a secret.
-  const predicate = raw
-    .replace(/([a-z])([A-Z])/g, "$1_$2")
-    .toLocaleLowerCase("en-US")
-    .replace(/\d+/g, "_")
-    .replace(/[^a-z]+/g, "_")
-    .replace(/^_|_$/g, "");
+  const predicate = raw.toLocaleLowerCase("en-US").replace(/[^a-z]/g, "");
   if (DERIVED_PREDICATES.has(predicate)) {
     return {
       kind: "derived",
